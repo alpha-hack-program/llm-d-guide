@@ -76,8 +76,15 @@ resources:
 # Auto-selected: GPU image when resources.*.gpuCount is set, CPU image otherwise.
 # Set override to force a specific image regardless of gpuCount.
 images:
-  gpu: "registry.redhat.io/rhaii/vllm-cuda-rhel9@sha256:ad06abf3bb5235ebb5b2df84cd1b9fd09e823f0ff2eebfc82bb4590275ccfe0b"
-  cpu: "registry.redhat.io/rhaii/vllm-cpu-rhel9@sha256:dd104214095322ca92fb71149ae2bea8cfff54d6d261079740f673a840ed0795"
+  # RHAIIS 3.5.3 (built 2026-10-31) - the image the RHOAI 3.5.4 operator itself uses in its
+  # LLMInferenceServiceConfig templates (v3-5-4-kserve-config-llm-template). Previously pinned to
+  # RHAIIS 3.4.0 (@sha256:ad06abf3...), which is older than the operator's own default and could
+  # not load tokenizers of models exported with transformers 5.x (e.g. Qwen3.5).
+  gpu: "registry.redhat.io/rhaii/vllm-cuda-rhel9@sha256:4c2ac1728091ff8f6fbd83f01c014041f27fc9b30219d18f9c73abc3db9ddaa1"
+  # RHAIIS 3.5.3 CPU (built 2026-10-31) - the image the RHOAI 3.5.4 operator uses in its
+  # LLMInferenceServiceConfig (v3-5-4-kserve-config-llm-tokenizer). Previously RHAIIS 3.4.0
+  # "(AVX2)" build @sha256:dd104214...; the 3.5.3 build's summary no longer says AVX2 - untested here.
+  cpu: "registry.redhat.io/rhaii/vllm-cpu-rhel9@sha256:cdfad10bf27a59831e3c235e4c5d8c31c2595485702c2cf8079fec7d599af7df"
   override: ""
 
 # ── CPU-specific vLLM settings ────────────────────────────────────────────────
