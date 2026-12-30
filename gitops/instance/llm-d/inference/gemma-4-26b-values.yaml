@@ -32,7 +32,9 @@ vllm:
     - "--enable-auto-tool-choice"
     - "--tool-call-parser=gemma4"
     - "--gpu-memory-utilization=0.90"
-    - "--limit-mm-per-prompt={\"image\": 0, \"audio\": 0}"
+    # dotted syntax: JSON values are mangled by the unquoted VLLM_ADDITIONAL_ARGS expansion (3.6 finding)
+    - "--limit-mm-per-prompt.image=0"
+    - "--limit-mm-per-prompt.audio=0"
 
 # Proxy settings for air-gapped / proxied clusters
 env:

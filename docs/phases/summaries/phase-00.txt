@@ -16,6 +16,12 @@ Steps:
   4. Ask user: TLS_ISSUER (letsencrypt / local-ca)
   5. Ask user: AWS_INSTANCE_TYPE (if CLOUD=aws)
 
+RHOAI 3.6 GA (branch 3.6-ga) pre-checks:
+  - helm + oc + jq installed (helm is a hard prerequisite)
+  - logged in as a named cluster-admin user (NOT kubeadmin)
+  - disk: >=50 GB free per model node (vLLM GPU image is 18 GB;
+    kubelet evicts under ~15% free)
+
 Human gate:
   - All preflight checks pass
   - Environment variables confirmed

@@ -26,6 +26,14 @@ Steps:
      → namespace: openshift-cluster-observability-operator
      → label: app.kubernetes.io/part-of: monitoring
 
+RHOAI 3.6 GA changes:
+  ⚠ COO 1.5.x admission policy blocks RHOAI's controllers -> DSC Not
+    Ready. Needs RBAC: gitops/instance/coo-rhoai-rbac (ask the user;
+    then restart kserve-module-controller-manager, odh-observability,
+    dashboard-operator)
+  ⚠ DCGM: ClusterPolicy dcgmExporter.serviceMonitor.enabled (no
+    standalone ServiceMonitor); metrics renamed (*_UTIL_RATIO, etc.)
+
 Human gate:
   - COO operator ready (CSV Succeeded)
   - prometheus-user-workload pods Running

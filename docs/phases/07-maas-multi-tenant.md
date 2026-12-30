@@ -29,6 +29,18 @@ rejects any `AITenant` whose `spec.gateway.name` is already claimed by another `
 > `curl`/API exactly as in Step 6 — but will **never appear in the RHOAI dashboard** in RHOAI 3.5.
 > This is a product limitation in the shipped `maas-ui` image, not something fixable from this
 > repo's charts.
+>
+> **Re-confirmed on RHOAI 3.6 GA (live, `team-alpha`).** Gen AI Studio's Playground builds its OGX config per
+> project and classifies each model as `ModelSourceType: maas` or `namespace` (direct). A tenant model logs
+> `ModelSourceType:namespace` (direct to the tenant gateway) while a default-tenant model logs `maas`.
+> Workaround attempt — a `MaaSSubscription` in `models-as-a-service` that points at the tenant's model —
+> is `Failed` **by design** (`HTTPRoute <tenant-ns>/<model>-kserve-route does not reference tenant Gateway
+> openshift-ingress/maas-default-gateway`: a subscription can only reference models routed through its own
+> tenant's gateway; attaching the tenant model to the default gateway too would defeat tenant isolation). Minting a
+> key with it gives `403 subscription_not_ready` (default `maas-api`) / `400 invalid_subscription` (tenant
+> `maas-api`). **Demo MaaS models in the Playground from the default tenant; tenant models are reachable by
+> API/CLI with the tenant's own key** (Step 6 works). Delete any such cross-tenant subscription you created
+> (and its auth policy, e.g. `default-subscription-alpha-policy`).
 
 **Pre-flight checks the assistant must run before starting:**
 ```bash
@@ -70,6 +82,11 @@ helm template gitops/instance/maas/gateway --name-template "${TENANT}-gateway" \
 
 oc get gateway "${TENANT}-gateway" -n openshift-ingress
 ```
+
+> **No load balancer (bare metal)?** Add `--set internalListener.enabled=true` to the command above,
+> otherwise the Gen AI Studio Playground for this tenant's models fails with `upstream unreachable …
+> connection reset by peer` (the dashboard calls the gateway's Service hostname, for which the default
+> listener has no match). Confirmed live on `team-alpha`; details in [Phase 6 Step 1](06-maas.md#step-1--maas-gateway).
 
 > **Fixed, was a real isolation gap:** the chart used to hardcode `models-as-a-service` and
 > `redhat-ods-applications` into `allowedRoutes` on **every** gateway it creates, including new
@@ -175,6 +192,17 @@ EOF
 
 ### Step 4 — Deploy or publish a model into the tenant's namespace
 
+> **No GPU to spare? Use a CPU model (validated live: Granite 3.3 2B on a compact 3-GPU cluster).** Chart rules for CPU:
+> **omit `gpuCount` entirely** (`gpuCount: "0"` is truthy → GPU image + `nvidia.com/gpu: 0` + toleration); use
+> `hardwareProfile.name: default-profile` (3.6 has no `default-cpu`); pass `vllm.extraArgs: ["--max-model-len=16384"]`
+> because `cpu.kvCacheSpaceGiB` defaults to 4 and Granite's 131072-token context otherwise crash-loops
+> (`ValueError: 10.0 GiB KV cache is needed … available 4.0 GiB`; `/dev/shm` was not the cause). Weights via
+> `storage: {type: hf, uri: hf://ibm-granite/granite-3.3-2b-instruct, pvc: {size: 20Gi}}` (bound on ceph-rbd, 4.8 GB;
+> survive restarts — reload took 2 s). CPU image `vllm-cpu-rhel9` is 1.7 GB compressed. **Name rule:** the last
+> segment of `model.name` must equal `serviceName` (`serviceName: granite-3-3-2b` + `model.name:
+> ibm-granite/granite-3-3-2b`), otherwise the Playground fails with `LLMInferenceService with name … not found`
+> (details in [Phase 6 gotchas](06-maas.md#known-gotchas)). Pin with `nodeSelector` if a node's disk is tight.
+
 Reuse the inference chart from Phase 5/6, deployed **into the tenant's own namespace**, with
 `maas.gateway.name` pointed at the tenant's dedicated gateway (this is what drives the generated
 `HTTPRoute`'s `parentRefs` — see [Phase 6](06-maas.md) and `RATIONALE.md` for how this wiring
@@ -264,7 +292,10 @@ TENANT_GW="${TENANT}.${CLUSTER_DOMAIN}"
 curl -sk -X POST "https://${TENANT_GW}/v1/api-keys" \
   -H "Authorization: Bearer ${TOKEN}" \
   -H "Content-Type: application/json" \
-  -d '{"name":"test-key","expiresInDays":1}'
+  -d '{"name":"test-key","subscription":"<tenant-subscription>","expiresIn":"24h"}'
+# GA (3.6): "subscription" is required and "expiresInDays" is silently ignored — use "expiresIn". The path
+# /maas-api/v1/api-keys also works. Use the TENANT's gateway host: a default-tenant `maas-api` cannot mint for
+# a tenant subscription.
 
 API_KEY="<paste sk-oai-... key here>"
 
@@ -285,6 +316,12 @@ curl -sk "https://${OTHER_TENANT_GW}/${TENANT_NS}/<model>/v1/chat/completions" \
 
 **Human gate:** API key creation returns HTTP 201. The inference call through the tenant's own
 gateway returns HTTP 200. The cross-tenant call in step 3 fails (403/404) — proving isolation.
+
+**Confirmed isolation matrix (live, 3.6, `team-alpha` vs the default tenant)** — all hold in both directions:
+alpha key → alpha gateway **200**; no key **401**; alpha key → default gateway + alpha model path **404** (route not on that
+gateway); alpha key → default gateway + default model **403**; default-tenant key → alpha gateway + alpha model **403**.
+`/maas-api/v1/models` on a tenant gateway lists only that tenant's models. Creating the `AITenant` took <15 s;
+group membership was visible to TokenReview with no wait. (`team-beta` was not deployed in this run.)
 
 Repeat Steps 1–6 for every additional tenant.
 

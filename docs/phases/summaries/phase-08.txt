@@ -79,6 +79,11 @@ Order matters:
      request gets 401 + discovery header; cross-tenant token reuse
      is rejected
 
+RHOAI 3.6 GA changes:
+  ⚠ RHCL 1.5.x already ships the MCP Gateway controller + CRDs: SKIP the
+    separate operator; just create namespace mcp-gateway-system
+  ⚠ CRD serves only mcp.kuadrant.io/v1 (chart value extension.apiVersion)
+
 Human gate:
   - Gateway Programmed: True, Route resolves (no 503), both
     AuthPolicy objects Enforced: True

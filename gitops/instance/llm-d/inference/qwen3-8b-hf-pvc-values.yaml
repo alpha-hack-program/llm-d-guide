@@ -1,0 +1,31 @@
+# Qwen3-8B (FP8-dynamic) with weights from Hugging Face onto a PVC — RHOAI 3.6 GA, validated live
+# (OCP 4.22 bare metal, 1x L40S/node). Avoids the 9.5 GB OCI ModelCar on the node's root disk
+# (only the 18 GB vLLM image still lands on the node — see docs/phases/05-llmd-quickstart.md "disk pre-flight").
+# Repo is ungated (Apache-2.0, 9.4 GB), so no HF_TOKEN is needed.
+deploymentType: intelligent-inference
+serviceName: qwen3-8b
+replicas: 1
+useStartupProbe: true
+hardwareProfile:
+  name: gpu-profile
+storage:
+  type: hf
+  uri: hf://RedHatAI/Qwen3-8B-FP8-dynamic
+  pvc:
+    size: 20Gi          # ceph-rbd on this cluster; weights persist across restarts
+model:
+  name: alibaba/qwen3-8b   # last path segment MUST equal serviceName (Gen AI Studio looks the model up by it)
+resources:
+  limits: {cpu: "4", memory: 16Gi, gpuCount: "1"}
+  requests: {cpu: "1", memory: 8Gi, gpuCount: "1"}
+vllm:
+  extraArgs:
+    - "--disable-access-log-for-endpoints=/health,/metrics,/ping"
+    - "--enable-auto-tool-choice"
+    - "--tool-call-parser=hermes"
+maas:
+  enabled: false          # set true (Phase 6) to publish through maas-default-gateway
+  gateway: {name: maas-default-gateway, namespace: openshift-ingress}
+# Optional: pin to a node that already caches the vLLM image / has free disk (chart value added on 3.6-ga)
+# nodeSelector:
+#   kubernetes.io/hostname: <node>

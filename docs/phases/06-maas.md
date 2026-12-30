@@ -7,12 +7,33 @@
 
 **Goal:** Deploy the MaaS gateway, configure Authorino TLS, bootstrap the subscription stack, and verify end-to-end API key creation and model access.
 
+> **RHOAI 3.6 GA — what changed in this phase (validated live: OCP 4.22, bare metal, RHCL 1.5.3):**
+>
+> - **Do Step 4 (Authorino TLS) BEFORE Step 1 (gateway).** The chart annotates the gateway
+>   `authorino-tls-bootstrap: "true"` at creation, so with TLS already active the EnvoyFilter
+>   `maas-default-gateway-authn-ssl` appears within seconds — **no race and no `odh-model-controller` restart**.
+>   The Red Hat 3.6 doc uses the same order.
+> - **The Step 4c CA path in this guide did not exist** on 3.6 — use
+>   `/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt` (see Step 4c). A missing CA file is silently
+>   ignored and TLS verification breaks later.
+> - **No load balancer? add `--set internalListener.enabled=true` to the gateway chart** (Step 1), or the
+>   Playground fails.
+> - **API keys:** `expiresInDays` is **silently ignored on GA** (key got the 90-day default); use
+>   `"expiresIn":"24h"`. The `subscription` field is **required**, and the caller must belong to the
+>   subscription's group. Max is `MaasTenantConfig.spec.apiKeys.maxExpirationDays` (default 90).
+> - **Quick enforcement matrix confirmed:** valid key 200 · no key 401 · invalid key 403 · (429 on quota not exercised).
+>   The EA bugs "empty body on non-streaming path-based POST" and the TelemetryPolicy OOM loop did **not** reproduce
+>   on GA / RHCL 1.5.3.
+> - **Model placement:** put models in their own project (we used `maas-back`) — add it to the gateway's
+>   `modelNamespaces` (Step 1). Disk limits from [Phase 5](05-llmd-quickstart.md) apply to every model you add.
+> - `scripts/maas-ready.sh` mentioned in early-access notes does **not** exist on this branch.
+
 **Pre-flight checks the assistant must run before starting:**
 ```bash
 # Kuadrant CR must be Ready: True — if not, AuthPolicies will all be Accepted: False
 # and the smoke test will fail with AUTH_FAILURE / "Missing or empty username header"
 oc get kuadrant kuadrant -n kuadrant-system
-# If Ready: False, restart the Kuadrant operator before proceeding:
+# On RHCL 1.5 (GatewayClass created in Phase 3) this is already Ready. If Ready: False, restart the Kuadrant operator before proceeding:
 #   oc delete pod -n openshift-operators -l app=kuadrant,control-plane=controller-manager
 #   oc wait kuadrant kuadrant -n kuadrant-system --for=condition=Ready --timeout=5m
 oc get pods -n kuadrant-system
@@ -39,6 +60,32 @@ helm template gitops/instance/maas/gateway --name-template maas-gateway \
   --set "gateway.modelNamespaces={llm-d-demo,models-as-a-service,redhat-ods-applications}" | oc apply -f -
 oc get gateway maas-default-gateway -n openshift-ingress
 ```
+
+> **No load balancer (bare metal / no MetalLB)? Add `--set internalListener.enabled=true`** to the
+> command above. Confirmed live (RHOAI 3.6, OCP 4.22): without it the **Gen AI Studio Playground
+> fails** (`gen-ai-ui`: `upstream unreachable … connection reset by peer`; OGX playground pod:
+> `Provider SDK error … 502`) even though every external `curl` works. Cause: with no external
+> address the Gateway publishes its own Service hostname
+> (`<gateway>-<class>.openshift-ingress.svc.cluster.local`), KServe puts that into
+> `LLMInferenceService.status.url`/`status.addresses[name=gateway-internal]`, and the dashboard
+> backend calls it — but the chart's only listener is bound to `maas.<domain>`, so Envoy has no
+> listener for that SNI and resets the handshake. The option adds a second listener `internal`
+> (hostname = the Service FQDN) with a **service-ca** certificate in its own secret
+> (`<gateway>-internal-tls`, requested through the Service annotation in the override ConfigMap —
+> never reuse `ingress-certs` for this, service-ca would overwrite it). No restart needed; verify:
+> ```bash
+> oc get gateway maas-default-gateway -n openshift-ingress \
+>   -o jsonpath='{range .status.listeners[*]}{.name} attached={.attachedRoutes} {end}{"\n"}'   # https + internal
+> oc exec -n <model-namespace> deploy/lsd-genai-playground -- curl -sk -o /dev/null -w '%{http_code}\n' \
+>   https://maas-default-gateway-openshift-default.openshift-ingress.svc.cluster.local/<model-namespace>/<model>/v1/models
+> # expect 401 (reaches the gateway; no key) — a TLS reset / curl exit 35 means the listener is missing
+> ```
+> Not needed when the Gateway gets a real external address (LB) whose name matches the listener
+> hostname, or when you leave the listener hostname unset (the upstream setup page's advice).
+> **Phase 7 tenant gateways need it too** — confirmed live: the `team-alpha` Playground failed the same way
+> and was fixed by re-running the tenant's gateway chart command (Phase 7 Step 1) with
+> `--set internalListener.enabled=true` (secret `team-alpha-gateway-internal-tls`, internal call 401→200 with key).
+> Not verified for the Phase 5 llm-d `openshift-ai-inference` gateway.
 
 > **TLS secret — human gate:** The default `ingress-certs` is the wildcard cert from Phase 1
 > (cert-manager / Let's Encrypt / local-ca). **On a managed cluster (OSD/ROSA)**, use the existing
@@ -99,7 +146,9 @@ done
 
 Must be configured in order (4a → 4b → 4c → **verify** → 4d → **verify**).
 
-> **Race condition warning:** The `odh-model-controller` has a `gateway-auth-bootstrap` controller
+> **If you ran Step 4 before Step 1 (3.6 order), 4d is already done by the chart — only verify the EnvoyFilter.**
+>
+> **Race condition warning (only when annotating after the fact):** The `odh-model-controller` has a `gateway-auth-bootstrap` controller
 > that does a **one-shot check** when it sees the gateway annotation (step 4d). If Authorino TLS
 > is not fully active at that moment, the controller logs "Authorino has TLS disabled, skipping
 > EnvoyFilter creation" and **never retries**. Steps 4a–4c must be fully complete and verified
@@ -124,11 +173,15 @@ oc patch authorino authorino -n kuadrant-system --type=merge --patch '{
   }
 }'
 
-# 4c. Configure Authorino to validate certs using the cluster CA bundle
+# 4c. Configure Authorino to validate certs using the cluster CA bundle.
+# RHOAI 3.6: /etc/ssl/certs/openshift-service-ca/service-ca-bundle.crt (the 3.5 guide's path) does NOT exist in the
+# Authorino pod; the service-account-projected service CA does. A missing CA file is ignored silently.
 oc -n kuadrant-system set env deployment/authorino \
-  SSL_CERT_FILE=/etc/ssl/certs/openshift-service-ca/service-ca-bundle.crt \
-  REQUESTS_CA_BUNDLE=/etc/ssl/certs/openshift-service-ca/service-ca-bundle.crt
+  SSL_CERT_FILE=/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt \
+  REQUESTS_CA_BUNDLE=/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt
 oc rollout status deployment/authorino -n kuadrant-system --timeout=90s
+# Prove the file exists (the deployment rolls twice — the operator reconciles after the CR patch — the env persists):
+oc exec -n kuadrant-system deploy/authorino -- ls -l /var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt
 ```
 
 **Verification gate — do NOT proceed to 4d until all three pass:**
@@ -250,6 +303,25 @@ oc get maasmodelref -n ${PROJECT}
 
 > **Note:** The per-model values file (`-f ...tmp.yaml`) must always be included when re-applying — `oc apply` replaces the full resource, so any values not passed are reset to chart defaults.
 
+**Option A2 — Validated 3.6 values files (weights from Hugging Face on a PVC; models in project `maas-back`):**
+
+```bash
+oc new-project maas-back   # and make sure it is in the gateway's modelNamespaces (Step 1)
+# Qwen3-8B (FP8-dynamic, 9.4 GB) — replicas 1, optional nodeSelector to a node with free disk:
+helm template qwen3-8b gitops/instance/llm-d/inference -n maas-back \
+  -f gitops/instance/llm-d/inference/values.yaml \
+  -f gitops/instance/llm-d/inference/qwen3-8b-hf-pvc-values.yaml --set maas.enabled=true | oc apply -f -
+# Qwen3.8-27B-INT4 (19.5 GB) on ONE 46 GB L40S — about 17 min to Ready; needs a GPU of its own:
+helm template qwen3-8-27b-int4 gitops/instance/llm-d/inference -n maas-back \
+  -f gitops/instance/llm-d/inference/values.yaml \
+  -f gitops/instance/llm-d/inference/qwen3-8-27b-int4-values.yaml --set maas.enabled=true | oc apply -f -
+```
+Model screening done live (Hugging Face API, metadata only) for 46 GB L40S GPUs: INT4 19.5 GB ✅, FP8 30.9 GB ⚠️ (little KV
+cache), MXFP4/NVFP4 ❌ (no FP4 on Ada), `Qwen4-35B-A3B-*` 41–101 GB ❌ (and likely newer vLLM than 0.24 needed),
+ModelCar `modelcar-redhatai-qwen3-8-27b-nvfp4` 24.7 GB ❌ (node disk). Both services' last `model.name` segment equals
+`serviceName` — required for the Playground (see gotchas). With **one GPU per node and 3 nodes** you can run at most 3
+GPU models; scale one to free a GPU with `oc patch llminferenceservice <m> -n maas-back --type=merge -p '{"spec":{"replicas":0}}'`.
+
 **Option B — Deploy a new model (e.g. Nemotron Nano 9B):**
 
 Deploy a second model directly with MaaS enabled. A pre-built values file is available at `gitops/instance/llm-d/inference/nemotron-nano-9b-values.yaml` (already has `maas.enabled: true`):
@@ -316,6 +388,12 @@ spec:
 EOF
 ```
 
+> **Adding a model later:** `modelRefs` is replaced wholesale by a merge patch — read the list, append, patch
+> (or re-apply the whole object). A new model's entry can show `Failed` for a minute or two if the subscription
+> names it before the model is `Ready`; it settles. Subscriptions/auth policies can **only reference models whose
+> HTTPRoute is attached to the gateway of the tenant that owns them**, so a default-tenant subscription cannot
+> include a team-alpha model (`HTTPRoute … does not reference tenant Gateway …` → `Failed`).
+>
 > **Multiple models:** To register both models, list all modelRefs in a single MaaSSubscription and MaaSAuthPolicy — each with its own `tokenRateLimits` entry.
 
 **Critical schema notes:**
@@ -352,7 +430,8 @@ MAAS_GW="maas.${CLUSTER_DOMAIN}"
 curl -sk -X POST "https://${MAAS_GW}/v1/api-keys" \
   -H "Authorization: Bearer ${TOKEN}" \
   -H "Content-Type: application/json" \
-  -d '{"name":"test-key","expiresInDays":1}'
+  -d '{"name":"test-key","subscription":"default-subscription","expiresIn":"24h"}'
+# GA: "subscription" is required; "expiresInDays" is silently ignored (90-day default) — use "expiresIn": "24h".
 
 # Save the key from the response
 API_KEY="<paste sk-oai-... key here>"
@@ -364,7 +443,9 @@ curl -sk "https://${MAAS_GW}/<namespace>/<model>/v1/chat/completions" \
   -H "Content-Type: application/json" \
   -d '{"model":"<model>","messages":[{"role":"user","content":"Hello"}],"max_tokens":50}'
 
-# 3. Body-based routing (RHOAI 3.5 — OpenAI-compatible)
+# 3. Body-based routing (RHOAI 3.5 — OpenAI-compatible).
+#    3.6: "model" must be the id from GET /maas-api/v1/models, e.g. "publishers/<namespace>/models/<org>/<name>";
+#    the raw served name (e.g. "alibaba/qwen3-8b") returns an empty 404.
 #    URL: /v1/chat/completions (no path prefix)
 #    The gateway parses the "model" field from the JSON body, injects an
 #    X-Gateway-Model-Name header, and the HTTPRoute matches on that header.
@@ -373,6 +454,21 @@ curl -sk "https://${MAAS_GW}/v1/chat/completions" \
   -H "Content-Type: application/json" \
   -d '{"model":"<model>","messages":[{"role":"user","content":"Hello"}],"max_tokens":50}'
 ```
+
+**Finding the external URL with `oc`** (confirmed live on RHOAI 3.6, bare metal, no load balancer):
+the dashboard's "External" endpoint, `LLMInferenceService.status.url` and the Gateway's `status.addresses` show the
+in-cluster Service name (`maas-default-gateway-openshift-default.openshift-ingress.svc.cluster.local`) whenever the Gateway has
+no external address (no LB / MetalLB). It is cosmetic — the Route is the real entry point. Get the usable URLs with:
+```bash
+# External URLs per routing form (path-based and publishers/ body-based) — the entries named "internal"
+oc get llminferenceservice <model> -n <model-namespace> \
+  -o jsonpath='{.status.addresses[?(@.name=="internal")].url}{"\n"}'
+# Gateway host from the Route, or the MaaSModelRef endpoint
+oc get route maas-default-gateway -n openshift-ingress -o jsonpath='https://{.spec.host}{"\n"}'
+oc get maasmodelref <model> -n <model-namespace> -o jsonpath='{.status.endpoint}{"\n"}'
+```
+Append `/v1/chat/completions` for a chat call. For body-based routing, `"model"` must be the id returned by
+`/maas-api/v1/models` (`publishers/<namespace>/models/<name>`); the raw served name returns an empty 404.
 
 **Human gate:** API key creation returns HTTP 201 with a `sk-oai-*` key. Both model calls return HTTP 200. If body-based routing (step 3) returns 404, the gateway's body-parsing feature may not be active — path-based routing (step 2) is the primary and most reliable method.
 
@@ -383,6 +479,12 @@ curl -sk "https://${MAAS_GW}/v1/chat/completions" \
 - **Each `AITenant` requires its own dedicated `Gateway` — one-to-one, enforced by an admission webhook.** `vaitenant.kb.io` rejects any `AITenant` whose `spec.gateway.name` points at a `Gateway` already claimed by another `AITenant`:
   `gateway openshift-ingress/maas-default-gateway is already in use by AITenant ai-tenants/models-as-a-service; each AITenant requires a dedicated Gateway for isolation`.
   This means `maas-default-gateway` is permanently claimed by the default tenant — any additional tenant (see [Phase 7](07-maas-multi-tenant.md)) needs its own freshly deployed `Gateway` before its `AITenant` can be created.
+- **Dashboard "External" endpoint shows an in-cluster URL (no LB):** cosmetic — see "Finding the external URL with `oc`" in Step 8. The Playground itself needs the internal listener (Step 1).
+- **Playground lists a model that has `replicas: 0`, then fails:** `/maas-api/v1/models` reports `ready: true` based on the `MaaSModelRef`, not on running pods; calls return `503 no healthy upstream`. Scale the model back up.
+- **Tenant (Phase 7) models are always "direct" in the Playground, never "MaaS":** Gen AI Studio's MaaS discovery is locked to the default tenant (`maas-ui` logs `tenant=models-as-a-service gateway=maas-default-gateway`). Demo MaaS models in the default tenant; tenant models are for API/CLI use with the tenant's key.
+- **`API-key` mint with a Failed subscription:** `403 subscription_not_ready` via the default `maas-api`, `400 invalid_subscription` via a tenant's `maas-api`.
+- **Playground: `LLMInferenceService with name '<x>' not found` / OGX `final_code=404` (model id ≠ service name):** Gen AI Studio finds a model's `LLMInferenceService` **by name = the last path segment of the served model id** (`org/name` → `name`). Keep `model.name`'s last segment identical to `serviceName` (e.g. `serviceName: granite-3-3-2b` + `model.name: ibm-granite/granite-3-3-2b`; the real weights stay in `storage.uri`, e.g. `hf://ibm-granite/granite-3.3-2b-instruct`). Dots can't be used in `serviceName`, so HF names like `granite-3.3-2b-instruct` never match as-is. Qwen3-8B works only because `alibaba/qwen3-8b` → `qwen3-8b` equals its service name. Confirmed live; the request never reaches the gateway, so MaaS vs direct is irrelevant.
+- **Playground error in a model project, `upstream unreachable … connection reset by peer` (bare metal / no LB):** the MaaS gateway has no listener for its own Service hostname — re-apply the gateway chart with `--set internalListener.enabled=true` (see Step 1). Not a vLLM, llm-d/EPP or `LLMInferenceService` problem, and there is no flag on the LLMInferenceService to change the URL (it is derived from the Gateway's `status.addresses`).
 - **`AUTH_FAILURE` on `POST /v1/api-keys` — `"Missing or empty username header"`:** When Kuadrant AuthPolicies are `Accepted: False`, Envoy bypasses Authorino entirely — requests reach maas-api with no auth headers injected, so `X-MaaS-Username` is always missing. The fix is ALWAYS the Kuadrant operator restart — do NOT debug TLS, kubernetesTokenReview audiences, or patch the AuthPolicy directly:
   ```bash
   # Confirm AuthPolicies are Accepted: False:

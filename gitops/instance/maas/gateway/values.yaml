@@ -51,6 +51,13 @@ tls:
   # any other name → reference an existing Issuer in the gateway namespace.
   issuerName: "local-ca"
 
+# In-cluster listener on the gateway Service hostname with a service-ca cert (separate secret
+# <gateway.name>-internal-tls). Required for the Gen AI Studio playground when the Gateway has no
+# external address (bare metal / no LB): its LLMInferenceService status.url is the Service hostname.
+# Only used with useOpenShiftRoute=true.
+internalListener:
+  enabled: false
+
 route:
   # TLS termination mode for the OpenShift Route (only used when useOpenShiftRoute=true).
   # passthrough → router forwards raw TLS to Gateway; Gateway cert must match *.apps.<cluster>.

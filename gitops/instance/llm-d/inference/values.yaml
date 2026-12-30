@@ -149,6 +149,10 @@ maas:
     name: maas-default-gateway
     namespace: openshift-ingress
 
+# Optional: pin model pods to specific nodes (e.g. {kubernetes.io/hostname: node-1}).
+# Useful on compact clusters with little free image-fs disk. Empty = scheduler decides.
+nodeSelector: {}
+
 # ── Auth ──────────────────────────────────────────────────────────────────────
 # Overridden to true automatically when maas.enabled is set.
 enableAuth: false

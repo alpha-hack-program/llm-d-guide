@@ -501,3 +501,43 @@ limitation, not a misconfiguration. Manage additional tenants entirely via API/C
 own gateway hostname (`https://<tenant>.<cluster-domain>/v1/api-keys`, etc.), as in
 [Phase 7 Step 6](../phases/07-maas-multi-tenant.md#step-6--smoke-test-tenant-isolation) — do not
 expect dashboard visibility for anything beyond the default tenant.
+
+---
+
+## RHOAI 3.6 GA additions (confirmed live, OCP 4.22 bare metal)
+
+Full context: [3.6-ga-findings.md](3.6-ga-findings.md).
+
+### Playground: `upstream unreachable … connection reset by peer` (no LoadBalancer)
+`gen-ai-ui` calls `LLMInferenceService.status.url` — the Gateway's own Service hostname when no external
+address exists — but the MaaS gateway's only listener is bound to `maas.<domain>`, so Envoy has no match for
+that SNI and resets the handshake (`curl` exit 35 from inside any pod). Not vLLM, llm-d/EPP, nor an
+LLMInferenceService flag. Fix: re-apply the gateway chart with `--set internalListener.enabled=true` (adds a second
+listener with a service-ca cert in `<gateway>-internal-tls`). Applies to every tenant gateway too. Verify:
+internal host returns **401** without a key (was TLS reset), 200 with an API key, verified against
+`/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt`.
+
+### Playground: `LLMInferenceService with name '<x>' not found` / OGX `final_code=404`
+Gen AI Studio resolves the backing `LLMInferenceService` by **name = last path segment of the served model id**
+(`ibm-granite/granite-3.3-2b-instruct` → `granite-3.3-2b-instruct`). Make that segment equal `serviceName`
+(dots are illegal in KServe-derived Service names): `serviceName: granite-3-3-2b`, `model.name: ibm-granite/granite-3-3-2b`.
+
+### API keys on GA
+`POST /maas-api/v1/api-keys` requires `subscription`; `expiresInDays` is ignored (90-day default) — use
+`expiresIn: "24h"`. Failed subscription → `403 subscription_not_ready` (default tenant) / `400 invalid_subscription`
+(tenant maas-api). Body-based routing needs the id from `/maas-api/v1/models`
+(`publishers/<ns>/models/<name>`), otherwise an empty 404. Enforcement seen: valid 200, no key 401, invalid key 403.
+
+### Model scaled to zero still listed `ready: true`
+`/maas-api/v1/models` and the Playground report readiness from `MaaSModelRef`, not pods. Calls return
+`503 no healthy upstream`. Scale the LLMInferenceService back up.
+
+### Tenant models are "direct", never "MaaS", in the Playground
+`maas-ui` locks onto the default tenant (`tenant=models-as-a-service gateway=maas-default-gateway`). A subscription in
+the default tenant cannot reference a model routed through another tenant's gateway (`Failed` by design).
+
+### Disk pressure during model pulls (compact / small-disk nodes)
+18 GB vLLM image + weights vs ~19 GB eviction threshold → `DiskPressure`, evicted pods (including operators and the
+Playground), `Pending` for ~5 min after recovery. See [Phase 5](../phases/05-llmd-quickstart.md). Clean up with
+`oc delete pods -A --field-selector=status.phase=Failed`; recreate a latched AIHub Catalog
+(`oc delete catalogs.aihub.opendatahub.io catalog -n rhoai-model-registries`).

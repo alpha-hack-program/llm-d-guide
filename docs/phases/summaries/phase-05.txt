@@ -33,6 +33,16 @@ Steps:
   6. Deploy monitoring (ServiceMonitors, Perses dashboard)
   7. Verify intelligent routing (./scripts/verify-intelligent-router.sh)
 
+RHOAI 3.6 GA changes:
+  ⚠ Disk pressure risk on ~128 GB node disks (18 GB vLLM image + weights):
+    prefer storage.type=hf + PVC, 1 replica, nodeSelector; clean up
+    Evicted pods; AIHub catalog may latch (delete the Catalog CR)
+  ⚠ Bare metal without LB: gateway Option B (Route); status.url is
+    the in-cluster name (cosmetic)
+  ⚠ Auth is per model (enableAuth:false = anonymous) - by design
+  ⚠ vllm.extraArgs: no JSON values (use --limit-mm-per-prompt.image=0)
+  ⚠ CPU models: omit gpuCount; hardwareProfile default-profile
+
 Human gate:
   - Chat completion returns coherent response
   - Intelligent routing verified (EPP + prefix cache)

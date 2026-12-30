@@ -49,7 +49,8 @@ spec:
       managementState: Managed
     trainer:
       managementState: Removed
+    # RHOAI 3.6: TrainingOperator v1 is obsolete (webhook rejects Managed); Trainer v2 is the replacement.
     trainingoperator:
-      managementState: Managed
+      managementState: Removed
     trustyai:
       managementState: {{ if (.Values.trustyai | default false) }}Managed{{ else }}Removed{{ end }}

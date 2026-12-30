@@ -39,6 +39,47 @@ oc get pods -n openshift-user-workload-monitoring | grep prometheus-user-workloa
 # Expected: prometheus-user-workload-0 and prometheus-user-workload-1 Running
 ```
 
+> **RHOAI 3.6 GA — read before Step 1 (all confirmed live on OCP 4.22 bare metal, 3× L40S):**
+>
+> - **Disk pre-flight is mandatory on nodes with ~128 GB root disks.** The vLLM GPU image
+>   (`rhaii/vllm-cuda-rhel9`) is **18 GB** and the Qwen3-8B OCI ModelCar another **9.5 GB**; kubelet evicts
+>   pods below ~15% free `imagefs` (≈19 GB). Observed: two control-plane nodes hit `DiskPressure` + the
+>   `node.kubernetes.io/disk-pressure:NoSchedule` taint, the model/scheduler pods were Evicted or stuck
+>   `Pending`, and on a compact cluster that endangers etcd. Free space dipped to **8.4 GB** mid-pull on a node
+>   that started at 35 GB, and the pod stayed `Pending` ~5 more minutes after space recovered (the kubelet
+>   waits out its transition period). Rule of thumb: you need the eviction threshold (~19 GB) **plus ~1.5× the
+>   image size** free at pull time. See the [Phase 0 disk check](00-validation.md). Mitigations: use
+>   `storage.type: hf` + `storage.pvc.size` (weights go to a ceph-rbd PVC, ~1 GB node-disk cost instead of
+>   9.5 GB), pin the model with the chart's new `nodeSelector` value to a node that already has the image,
+>   and start with `replicas: 1`. Unused images are *not* prunable in practice (live audit: only ~5 GB of
+>   50 GB was unused). The kubelet garbage-collects cached images after pressure, so "cached on that node"
+>   can stop being true.
+> - **Clean up after any eviction:** `oc delete pods -A --field-selector=status.phase=Failed` (27 evicted
+>   pods across operators in our run). **Latent damage:** if the AIHub catalog pod was evicted mid-activation,
+>   the `Catalog` CR latches `DataImageActivationFailed / CatalogPodFailed`, `model-catalog` stays scaled to 0
+>   and the DSC shows `Not Ready (aihub)`. Restarting the controller does not help; fix:
+>   `oc delete catalogs.aihub.opendatahub.io catalog -n rhoai-model-registries` (the operator recreates it
+>   in seconds; DSC returns to `Ready`). `oc debug node` fails on pressured nodes — read disk with
+>   `oc get --raw /api/v1/nodes/<node>/proxy/stats/summary`.
+> - **RHOAI 3.6 now creates its own Gateway** (`openshift-ingress/data-science-gateway`, plus `istiod-openshift-gateway`
+>   and `kube-auth-proxy`) and a new HardwareProfile **`default-profile`** (3.6 profiles: `default-profile`,
+>   `gpu-profile`, `gpu-kueue-profile`, `nvidia-a10g-profile`; there is **no** `default-cpu`). These are expected.
+> - **Bare metal / no LoadBalancer provider (no MetalLB, router `publish=HostNetwork`):** gateway **Option A is not
+>   usable — use Option B** (Route + `ingress-certs`, or C). `LoadBalancerReady=False` / `DNSReady=False` on the
+>   Gateway are then expected. Consequence: `LLMInferenceService.status.url` and the dashboard's "External"
+>   endpoint show the **in-cluster** Service name (`…svc.cluster.local`) — cosmetic; the Route host is the real
+>   URL (get it from `oc get route -n openshift-ingress`, or `oc get llminferenceservice <m> -n <ns> -o
+>   jsonpath='{.status.addresses[?(@.name=="internal")].url}'`).
+> - **Auth is per model, by design:** the gateway-level `AuthPolicy <gateway>-authn` is auto-created by
+>   `odh-model-controller` and reports `Enforced=False … Overridden by <ns>/<model>-kserve-route-authn`. The
+>   chart's `enableAuth: false` renders `security.opendatahub.io/enable-auth: "false"` → the route-level policy is
+>   `anonymous`, so the curl examples below need **no token** (that is correct, not a bug). `enableAuth: true`
+>   (or `maas.enabled: true`) requires a TokenReview-able token (audience `https://kubernetes.default.svc`).
+> - **Kuadrant is already `Ready`** (GatewayClass `openshift-default` was created before RHCL in Phase 3), so the
+>   "restart the Kuadrant operator after the GatewayClass" step is a no-op.
+> - **Model output includes Qwen3 thinking text** (`…</think>`) inside `content` (`reasoning: null`) because the
+>   chart sets no `--reasoning-parser`; add `--reasoning-parser=qwen3` (untested) if you want it split out.
+
 ### Step 1 — Configure the Gateway
 
 > **On a managed cluster (OSD/ROSA):** use the existing public certificate instead of
@@ -320,12 +361,15 @@ After deploying your first model, verify llm-d's KV-cache-aware intelligent rout
 
 ```bash
 ./scripts/verify-intelligent-router.sh
+# From a bastion outside the cluster, status.url is the in-cluster Service name and every request returns 000.
+# The script accepts an override (3.6-ga) — use the gateway Route host:
+# URL=https://<route-host>/${PROJECT}/qwen3-8b ./scripts/verify-intelligent-router.sh
 ```
 
 **Expected output:**
 - 20/20 HTTP 200 responses
 - Prefix cache queries increase by ~680 tokens
-- Prefix cache hits increase by ~640 tokens
+- Prefix cache hits increase by ~640 tokens (measured on RHOAI 3.6 / vLLM 0.24 with 1 replica: +682 queries / +304 hits ≈ 45% — still a pass; see the 3.6 gotchas below)
 - EPP logs show 20 "Request handled" routing decisions
 
 For detailed explanation, see: [llm-d Intelligent Routing Verification Guide](../../LLMD-INTELLIGENT-ROUTING-VERIFICATION.md)
@@ -336,7 +380,43 @@ For detailed explanation, see: [llm-d Intelligent Routing Verification Guide](..
 - If the Gateway is not `PROGRAMMED=True`, check that Connectivity Link / Authorino is Running and the `GatewayClass` CR was created.
 - If the LLMInferenceService is stuck `Not Ready`, describe it: `oc describe llminferenceservice <name> -n <namespace>` and check events.
 - If `HTTPRoutesReady: False` with `NotAllowedByListeners`: the model namespace is missing from the MaaS gateway's `allowedRoutes`. Re-apply the gateway chart with `--set "gateway.modelNamespaces={<namespace>}"` (see README §9.2).
-- **Hardware profile name:** The admission webhook `hardwareprofile-llmisvc-injector.opendatahub.io` validates the profile name against existing `HardwareProfile` CRs in `redhat-ods-applications`. The chart in `gitops/instance/rhoai` creates three profiles: `gpu-profile`, `gpu-kueue-profile`, and `nvidia-a10g-profile`. The default is `gpu-profile` (auto-selected when `gpuCount > 0`); the pre-existing `qwen3-8b-values.yaml` also uses `gpu-profile`. Verify available profiles with `oc get hardwareprofile -n redhat-ods-applications` before applying the inference chart.
+- **`vllm.extraArgs` with JSON values breaks (3.6, vLLM 0.24):** the chart exports the list as the env var
+  `VLLM_ADDITIONAL_ARGS`, which the image entrypoint expands **unquoted**, so
+  `--limit-mm-per-prompt={"image":0,"video":0}` arrives as `{image:0,video:0}` → `vllm serve: error: argument
+  --limit-mm-per-prompt: Value image:0 cannot be converted to <function loads …>` and the pod crash-loops. Use
+  vLLM's dotted syntax instead (no quotes needed): `--limit-mm-per-prompt.image=0` and
+  `--limit-mm-per-prompt.video=0`. The warning `Unknown vLLM environment variable detected: VLLM_ADDITIONAL_ARGS`
+  is benign (the args are applied — see the `non-default args` log line).
+- **Single-GPU rollout deadlock:** editing the LLMInferenceService while the old pod is crash-looping leaves
+  the new pod `Pending … Insufficient nvidia.com/gpu` (the crashing pod still holds the GPU). Fix:
+  `oc delete pod <old-pod> -n <ns> --force --grace-period=0`. To free a GPU on purpose, scale instead of
+  deleting: `oc patch llminferenceservice <m> -n <ns> --type=merge -p '{"spec":{"replicas":0}}'` (keeps the
+  service, routes and subscriptions; but note `/maas-api/v1/models` and the Playground still list it as
+  `ready: true`, and calls return `503 no healthy upstream`).
+- **Switching `storage` from `oci` to `hf` with `oc apply` can leave `spec.model.uri` empty** → `Ready=False
+  ReconcileSingleNodeWorkloadError … invalid model URI:`. Repair with
+  `oc patch llminferenceservice <m> -n <ns> --type=merge -p '{"spec":{"model":{"uri":"hf://<org>/<repo>"}}}'`
+  (persisted afterwards); if it recurs, delete and recreate the LLMInferenceService.
+- **`helm template … | oc apply --dry-run=server` of the inference chart fails** with `connection "<m>-connection"
+  … not found` (the webhook needs the Secret first); a real `oc apply` of the whole render succeeds.
+- **EPP scheduler & hit rate (3.6):** the chart ships an explicit inline EPP config (3.5-style scorers: queue,
+  kv-cache-utilization, no-hit-lru, **prefix-cache-scorer weight 3**, max-score-picker; `llm-d.ai/v1alpha1`), not
+  the 3.6 default (`prefix-cache-affinity-filter` + `token-load-scorer`). Live result with `replicas: 1`: 20/20
+  requests OK, prefix queries +682, hits +304 (**≈45%**, not the ~94% quoted for 3.5; unexplained — one
+  replica, vLLM 0.24). With one replica this proves EPP + prefix caching, **not** cross-replica routing; re-test with
+  2 replicas once disk allows.
+- **Chart's `<model>-epp-metrics` ServiceMonitor is DOWN on 3.6 (`HTTP 400`)** — it scrapes the EPP over plain
+  http while the EPP serves https/token. The controller-created `<model>-kserve-llm-isvc-scheduler(-default)`
+  monitors work (https). Metric families in UWM: `vllm:*`, `llm_d_epp_*` (new prefix; `inference_extension_*` has no
+  data) and **`kserve_*`**. Duplicate series from several ServiceMonitors scraping the same pod can make the
+  guide's hit-rate PromQL return 0.
+- **CPU models (chart gotchas, confirmed with Granite 3.3 2B, [Phase 7](07-maas-multi-tenant.md)):**
+  *omit `gpuCount` entirely* (`gpuCount: "0"` is truthy → GPU image + `nvidia.com/gpu: 0` + GPU toleration);
+  set `hardwareProfile.name: default-profile` (the chart's `default-cpu` doesn't exist on 3.6); pass
+  `vllm.extraArgs: ["--max-model-len=16384"]` for large-context models because `cpu.kvCacheSpaceGiB` defaults to 4
+  (Granite's 131072 context crash-loops with `10.0 GiB KV cache is needed … available 4.0 GiB`; the visible wrapper
+  error only says "Engine core initialization failed", the cause is far up the log; `/dev/shm` was *not* the issue).
+- **Hardware profile name:** The admission webhook `hardwareprofile-llmisvc-injector.opendatahub.io` validates the profile name against existing `HardwareProfile` CRs in `redhat-ods-applications`. The chart in `gitops/instance/rhoai` creates profiles `gpu-profile`, `gpu-kueue-profile`, and `nvidia-a10g-profile` (3.6 also auto-creates `default-profile`). The default is `gpu-profile` (auto-selected when `gpuCount > 0`); the pre-existing `qwen3-8b-values.yaml` also uses `gpu-profile`. Verify available profiles with `oc get hardwareprofile -n redhat-ods-applications` before applying the inference chart.
   - `gpu-profile` — generic GPU, `scheduling.type: Node`, GPU toleration only, no Kueue dependency.
   - `gpu-kueue-profile` — `scheduling.type: Queue`; requires Kueue and a `LocalQueue` named `default` in the workload namespace.
   - `nvidia-a10g-profile` — `scheduling.type: Node` with `nodeSelector: nvidia.com/gpu.product: NVIDIA-A10G`; use on mixed-GPU clusters to pin to A10G nodes.

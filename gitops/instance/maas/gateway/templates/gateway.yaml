@@ -14,6 +14,14 @@ data:
     # metadata:
     #   annotations:
     #     service.beta.openshift.io/serving-cert-secret-name: "{{ .Values.tls.secretName }}"
+    {{- if and .Values.internalListener.enabled .Values.tls.secretName }}
+    ## internalListener: ask service-ca for a SEPARATE secret (never the external one)
+    ## so in-cluster callers (e.g. the Gen AI Studio playground) can reach the gateway
+    ## through its own Service hostname.
+    metadata:
+      annotations:
+        service.beta.openshift.io/serving-cert-secret-name: "{{ .Values.gateway.name }}-internal-tls"
+    {{- end }}
     spec:
       type: ClusterIP
 {{- end }}
@@ -108,6 +116,35 @@ spec:
             {{- range .Values.gateway.modelNamespaces }}
             - {{ . }}
             {{- end }}
+  {{- if and .Values.internalListener.enabled .Values.useOpenShiftRoute }}
+  # In-cluster listener bound to the gateway Service's own hostname. LLMInferenceService
+  # .status.url (what the Gen AI Studio playground calls) is this hostname whenever the Gateway
+  # has no external address (no LB) — without this listener Envoy resets the TLS handshake
+  # (SNI matches no listener). Cert comes from service-ca, not the external wildcard.
+  - name: internal
+    hostname: "{{ .Values.gateway.name }}-{{ .Values.gateway.className }}.{{ .Values.gateway.namespace }}.svc.cluster.local"
+    port: 443
+    protocol: HTTPS
+    tls:
+      mode: Terminate
+      certificateRefs:
+      - group: ""
+        kind: Secret
+        name: {{ .Values.gateway.name }}-internal-tls
+    allowedRoutes:
+      namespaces:
+        from: Selector
+        selector:
+          matchExpressions:
+          - key: kubernetes.io/metadata.name
+            operator: In
+            values:
+            - {{ .Values.gateway.namespace }}
+            - redhat-ai-gateway-infra
+            {{- range .Values.gateway.modelNamespaces }}
+            - {{ . }}
+            {{- end }}
+  {{- end }}
   {{- else }}
   - name: http
     hostname: "{{ .Values.subdomain }}.{{ .Values.clusterDomain }}"

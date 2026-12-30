@@ -26,6 +26,10 @@ gateway:
 extension:
   name: mcp-gateway-ext
   namespace: mcp-gateway-system
+  # RHCL 1.5.x ships the MCP Gateway controller + CRDs itself and serves ONLY mcp.kuadrant.io/v1
+  # (v1alpha1 is deprecated, served=false). Use mcp.kuadrant.io/v1alpha1 only with the standalone
+  # 0.7.x mcp-gateway operator (RHCL 1.4.x), whose CRDs are v1alpha1.
+  apiVersion: mcp.kuadrant.io/v1
 
 oidc:
   # Default tenant's OIDC issuer URL, e.g. https://<idp-host>/realms/<realm>.

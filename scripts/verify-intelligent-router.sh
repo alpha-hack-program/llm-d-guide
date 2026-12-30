@@ -4,7 +4,9 @@ ISVC="qwen3-8b"
 MODEL="alibaba/qwen3-8b"   # ← the actual served model name
 
 POD=$(oc get pods -n "$NS" -l kserve.io/component=workload -o jsonpath='{.items[0].metadata.name}')
-URL=$(oc get llminferenceservice "$ISVC" -n "$NS" -o jsonpath='{.status.url}')
+# .status.url is the in-cluster gateway address; from a workstation/bastion set URL to the external Route, e.g.
+#   URL=https://<gateway-route-host>/$NS/$ISVC ./scripts/verify-intelligent-router.sh
+URL=${URL:-$(oc get llminferenceservice "$ISVC" -n "$NS" -o jsonpath='{.status.url}')}
 TOKEN=$(oc whoami -t)
 
 echo "── prefix cache counters BEFORE ──"

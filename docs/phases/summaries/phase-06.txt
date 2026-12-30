@@ -28,6 +28,14 @@ Order matters:
   7. Bootstrap subscription stack (MaaSSubscription + MaaSAuthPolicy)
   8. Enable dashboard flags + verify API key creation
 
+RHOAI 3.6 GA changes:
+  ⚠ Do Authorino TLS (step 4) BEFORE the gateway - no race/restart
+  ⚠ Authorino CA path: /var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt
+  ⚠ No LB: gateway --set internalListener.enabled=true (Playground)
+  ⚠ API key: subscription required; expiresIn "24h" (expiresInDays ignored)
+  ⚠ Body-based routing needs the publishers/<ns>/models/<name> id
+  ⚠ Playground: last segment of model.name must equal serviceName
+
 Human gate:
   - LLMInferenceService shows Ready: True
   - API key creation returns sk-oai-* key

@@ -1,0 +1,89 @@
+# Workaround: allow RHOAI 3.6.0 controllers to write COO-guarded CRs in redhat-ods-monitoring.
+# COO 1.5.x ships ValidatingAdmissionPolicy authorize-cr-writes.observability.openshift.io, which
+# denies RHOAI's service accounts (only cluster-admin passes). All grants are namespaced to
+# redhat-ods-monitoring and reuse COO's own ClusterRoles. Needs user approval (RBAC change).
+# Apply AFTER the DSC exists and COO is installed, then restart the three controllers (Phase 4).
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: coo-servicemonitor-bearertokenfile-editor
+  namespace: redhat-ods-monitoring
+rules:
+  - apiGroups: [authorization.observability.openshift.io]
+    resources: [servicemonitors/bearertokenfile]
+    verbs: [create, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: coo-perses-editor
+  namespace: redhat-ods-monitoring
+rules:
+  - apiGroups: [authorization.observability.openshift.io]
+    resources: [perses]
+    verbs: [create, update, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rhoai-kserve-module-coo-persesdashboard-editor
+  namespace: redhat-ods-monitoring
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: persesdashboard-editor-role}
+subjects: [{kind: ServiceAccount, name: kserve-module-controller-manager, namespace: redhat-ods-applications}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rhoai-dashboard-operator-coo-persesdashboard-editor
+  namespace: redhat-ods-monitoring
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: persesdashboard-editor-role}
+subjects: [{kind: ServiceAccount, name: dashboard-operator, namespace: redhat-ods-applications}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rhoai-odh-observability-coo-monitoringstack-editor
+  namespace: redhat-ods-monitoring
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: coo-monitoringstack-cross-namespace-editor}
+subjects: [{kind: ServiceAccount, name: odh-observability, namespace: redhat-ods-applications}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rhoai-odh-observability-coo-servicemonitor-editor
+  namespace: redhat-ods-monitoring
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: coo-servicemonitor-editor}
+subjects: [{kind: ServiceAccount, name: odh-observability, namespace: redhat-ods-applications}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rhoai-odh-observability-coo-bearertokenfile-editor
+  namespace: redhat-ods-monitoring
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: coo-servicemonitor-bearertokenfile-editor}
+subjects: [{kind: ServiceAccount, name: odh-observability, namespace: redhat-ods-applications}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rhoai-odh-observability-coo-perses-editor
+  namespace: redhat-ods-monitoring
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: coo-perses-editor}
+subjects: [{kind: ServiceAccount, name: odh-observability, namespace: redhat-ods-applications}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rhoai-odh-observability-coo-persesdatasource-editor
+  namespace: redhat-ods-monitoring
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: persesdatasource-editor-role}
+subjects: [{kind: ServiceAccount, name: odh-observability, namespace: redhat-ods-applications}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rhoai-odh-observability-coo-persesdashboard-editor
+  namespace: redhat-ods-monitoring
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: persesdashboard-editor-role}
+subjects: [{kind: ServiceAccount, name: odh-observability, namespace: redhat-ods-applications}]

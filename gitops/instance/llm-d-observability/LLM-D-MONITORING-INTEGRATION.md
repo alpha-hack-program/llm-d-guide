@@ -237,8 +237,8 @@ oc exec -n openshift-user-workload-monitoring prometheus-user-workload-0 -- \
 | `vllm:num_requests_waiting` | Queued requests | Alert if > 10 | Indicates saturation |
 | `vllm:kv_cache_usage_perc` | KV cache utilization % | Alert if > 90% | Triggers evictions |
 | `vllm:gpu_cache_usage_perc` | GPU cache utilization % | Alert if > 90% | GPU memory pressure |
-| `DCGM_FI_DEV_GPU_UTIL` | GPU utilization % | 60-90% ideal | From NVIDIA DCGM exporter |
-| `DCGM_FI_DEV_FB_USED` | GPU memory used (MB) | Monitor | From NVIDIA DCGM exporter |
+| `DCGM_FI_DEV_GPU_UTIL_RATIO` (was `…_GPU_UTIL` before DCGM 4.9 / GPU Operator 26.7; ratio 0–1) | GPU utilization | 60-90% ideal | From NVIDIA DCGM exporter |
+| `DCGM_FI_DEV_FB_USED_BYTES` (was `…_FB_USED`, MB) | GPU memory used (bytes) | Monitor | From NVIDIA DCGM exporter |
 
 **Metric prefix note:** Metrics may appear as `vllm:*` or `kserve_vllm:*` depending on vLLM version and KServe integration.
 

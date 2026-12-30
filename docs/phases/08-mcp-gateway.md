@@ -3,7 +3,8 @@
 > Part of the [llm-d-guide Co-pilot Runbook](../../AGENTS.md). See the
 > [Phase Map](../../AGENTS.md#phase-map) for the full sequence.
 > Requires [Phase 3 — Core Operators + RHOAI](03-operators-rhoai.md) to be complete
-> (Connectivity Link / RHCL 1.4.1+ installed — this phase layers a second operator on top).
+> (Connectivity Link / RHCL 1.4.1+ installed — on RHCL ≤1.4 this phase layers a second operator on top;
+> **on RHCL 1.5.x / RHOAI 3.6 no extra operator is needed**, see Step 1).
 
 **Optional — standalone from the RHOAI/llm-d install.** This phase deploys a shared RHCL
 (Kuadrant) MCP Gateway: one `Gateway` object that lets external MCP clients (agents, IDEs,
@@ -126,6 +127,19 @@ oc get csv -n openshift-operators -l operators.coreos.com/rhcl-operator.openshif
 ---
 
 ### Step 1 — Install the MCP Gateway Operator
+
+> **RHCL 1.5.x (RHOAI 3.6): SKIP this step — do not install the separate operator.** Confirmed live
+> (RHCL 1.5.3 on OCP 4.22): the Connectivity Link operator already runs the MCP Gateway controller
+> (`deployment/mcp-gateway-controller` in `openshift-operators`) and ships the
+> `mcpgatewayextensions` / `mcpserverregistrations` / `mcpvirtualservers` CRDs
+> (`oc get crd | grep mcp.kuadrant.io`). Installing the 0.7.x `mcp-gateway` package on top would put a
+> second controller on the same CRDs. Only create the extension namespace the chart expects:
+> `oc create namespace mcp-gateway-system`. **The CRD serves only `mcp.kuadrant.io/v1`**
+> (`v1alpha1` is deprecated, `served: false`), so the chart's `extension.apiVersion` now defaults to
+> `mcp.kuadrant.io/v1`; set `--set extension.apiVersion=mcp.kuadrant.io/v1alpha1` only for the
+> standalone 0.7.x operator (RHCL 1.4.x). Without this the apply fails with
+> `no matches for kind "MCPGatewayExtension" in version "mcp.kuadrant.io/v1alpha1"`.
+> The rest of this phase is unchanged. The guide text below is for RHCL ≤1.4.
 
 **Easy to miss: a second, differently-named OLM package, not part of `rhcl-operator`.** A cluster
 with only Connectivity Link installed has no `mcpgatewayextensions.mcp.kuadrant.io` CRD at all —
@@ -291,6 +305,24 @@ clients (named `<extensionNamespace>/<server-name>`, with `tool:<toolname>` clie
 this tenant's realm.
 
 ### Step 5 — Smoke test
+
+> **Validated live on RHOAI 3.6 / RHCL 1.5.3 (default tenant, OIDC off, no Keycloak on the cluster):**
+> GatewayClass `mcp-gateway-class` Accepted; Gateway `mcp-gateway` Accepted+Programmed (`LoadBalancerReady`/`DNSReady`
+> False = no LB, expected); Route `mcp.apps.<domain>` (edge TLS) reachable; `MCPGatewayExtension mcp-gateway-ext`
+> `Ready=True ValidMCPGatewayExtension`; broker pod `mcp-gateway` Running in `mcp-gateway-system`; alias
+> `mcp-gateway-istio` ExternalName resolves in-cluster; no AuthPolicy/EnvoyFilter (OIDC off, as designed). With no
+> issuer configured use a plain, token-less session:
+> ```bash
+> H='Accept: application/json, text/event-stream'
+> curl -sk -i "https://mcp.${CLUSTER_DOMAIN}/mcp" -H "$H" -H 'Content-Type: application/json' \
+>   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}'
+> # → 200 + mcp-session-id header; then tools/list with that header → 200 listing the gateway's built-in discovery tool(s)
+> ```
+> A bare `GET /` returns 404 from the broker (normal). The broker logs `[ext_proc] Process: Error receiving request …
+> context canceled` when a client disconnects after a notification — benign. **Not exercised** (no Keycloak/RHBK, no
+> second tenant, no registered MCP backend): the 401 + `WWW-Authenticate` discovery header, cross-tenant isolation, and
+> real tool invocation. This chart creates no `Kuadrant` CR (the 3.6 install doc says to delete a second one if MCP setup
+> created it); DSC `mcplifecycleoperator` stays `Removed`.
 
 ```bash
 TOKEN=$(curl -sk -X POST "https://<keycloak-host>/realms/<realm>/protocol/openid-connect/token" \

@@ -14,7 +14,7 @@
 **Install order (sequence matters):**
 
 ```
-connectivity-link operator  →  Kuadrant CR (observability enabled, Ready deferred to Phase 5)  →  leader-worker-set
+GatewayClass (RHCL 1.5 / RHOAI 3.6)  →  connectivity-link operator  →  Kuadrant CR (observability enabled)  →  leader-worker-set
                                        ↓
                                  (wait for CRDs)
                                        ↓
@@ -34,6 +34,38 @@ connectivity-link operator  →  Kuadrant CR (observability enabled, Ready defer
 ```
 
 ### Step 1 — Connectivity Link (RHCL operator — Authorino + Limitador + Kuadrant CRDs)
+
+> **RHOAI 3.6 GA: use RHCL 1.5.3+ (`stable-1.5`) and create the `GatewayClass` FIRST.**
+> RHCL **1.5.3 or later is required** for RHOAI 3.6 (it fixes a privilege issue); the repo's
+> `gitops/operators/connectivity-link/operator.yaml` now tracks `stable-1.5` and sets
+> `config.resources` (requests 100m/512Mi, memory limit 2Gi — avoids operator OOM). **Confirmed live
+> (OCP 4.22, RHCL 1.5.3): the operator crash-loops at startup** (`unable to start manager: failed to
+> determine if *v1alpha3.EnvoyFilter is namespaced: no matches for kind "EnvoyFilter" in version
+> "networking.istio.io/v1alpha3"`; CSV goes `Failed (InstallCheckFailed)` after ~10 min) on a cluster
+> with no `GatewayClass`, because OpenShift's Gateway API controller only installs the Istio CRDs once a
+> GatewayClass exists. The old "create the GatewayClass in Phase 5" ordering therefore **deadlocks on
+> RHCL 1.5**. Create it before applying the subscription:
+>
+> ```bash
+> oc apply -f - <<'EOF'
+> apiVersion: gateway.networking.k8s.io/v1
+> kind: GatewayClass
+> metadata:
+>   name: openshift-default
+> spec:
+>   controllerName: openshift.io/gateway-controller/v1
+> EOF
+> oc wait --for=condition=Established crd/envoyfilters.networking.istio.io --timeout=120s   # appears in ~20 s
+> ```
+>
+> **Recovery if you hit it:** create the GatewayClass, wait for the `envoyfilters` CRD, then delete the
+> crash-looping pod (`oc delete pod -n openshift-operators -l app=kuadrant,control-plane=controller-manager`);
+> the CSV reaches `Succeeded` within ~2 min. **Rule: if a CSV is not `Succeeded` after 2 minutes, read the
+> operator pod's logs instead of waiting out the timeout.** With the GatewayClass in place, the Kuadrant CR
+> below goes `Ready=True` in ~1.5 min — the "Ready deferred to Phase 5 + operator restart" note further
+> down applies to RHCL ≤1.4 only. RHCL 1.5 also already ships the MCP Gateway controller and CRDs
+> (see [Phase 8](08-mcp-gateway.md)). Use `oc get csv -A -l '!olm.copiedFrom'` for verification — a bare
+> `oc get csv -A` lists every copied CSV in every namespace (~40 KB).
 
 > **RHCL 1.3.5+ (RHOAI 3.5):** RHCL 1.3.5 or later is required for RHOAI 3.5. The Wasm shim bug
 > that required pinning to v1.3.4 in RHOAI 3.4 has been fixed in 1.3.5. The operator subscription
@@ -83,7 +115,7 @@ oc get kuadrant kuadrant -n kuadrant-system -o jsonpath='{.spec.observability.en
 # Expected: true
 ```
 
-> **`Ready: False` with "Gateway API provider (istio / envoy gateway) is not installed"** —
+> **RHCL ≤1.4 only — `Ready: False` with "Gateway API provider (istio / envoy gateway) is not installed"** —
 > this is **expected at this point**. The Kuadrant operator requires a `GatewayClass` to report
 > `Ready: True`, but the GatewayClass is not created until Phase 5 (gateway deployment). As long
 > as Authorino and Limitador pods are running in `kuadrant-system`, the operator is functional.
@@ -111,6 +143,8 @@ oc get kuadrant kuadrant -n kuadrant-system -o jsonpath='{.spec.observability.en
 
 ```bash
 # Always OLMv0 (both OCP 4.20 and 4.21+):
+# NOTE: do not pipe this apply (e.g. "| tail") — the loop would see exit 0 and never retry.
+# The first apply always fails once on the missing LeaderWorkerSetOperator CRD; a second apply succeeds.
 until oc apply -k ./gitops/operators/leader-worker-set; do
   echo "Waiting for LeaderWorkerSet CRD to become available..."
   sleep 10
@@ -181,7 +215,8 @@ Wait for both CSVs to reach `Succeeded` before proceeding to RHOAI installation.
 ### Step 4 — Red Hat OpenShift AI Operator
 
 **Human gate — RHOAI channel:** Before installing, ask the user which OLM profile to use:
-- `stable` — GA release on `stable-3.x` (default)
+- `stable` — GA release (default). **3.6 GA:** the preset now pins `channel: stable-3.6` +
+  `startingCSV: rhods-operator.3.6.0` (a version-specific channel avoids silently jumping to 3.7 via `stable-3.x`)
 - `ea` — Early Access on `alpha` channel
 
 Verify the `startingCSV` matches the live packagemanifest before applying:
@@ -217,6 +252,23 @@ done
 ```
 
 ### Step 5 — Configure OpenShift AI (DSCInitialization + DataScienceCluster)
+
+> **RHOAI 3.6 GA changes (confirmed live):**
+> - The auto-created `default-dsci` already uses `monitoring.namespace: redhat-ods-monitoring`, so the
+>   "delete `default-dsc` / `default-dsci` first" block below is **unnecessary on 3.6** (and the
+>   `MonitoringNamespace is immutable` error does not appear). Skip it unless that error shows up.
+> - The DSC webhook rejects `trainingoperator: Managed` (`TrainingOperator v1 is obsolete in RHOAI 3.6 …
+>   Use Trainer v2`). The chart now sets `trainingoperator: Removed` (`trainer` stays `Removed`; neither is
+>   needed for llm-d).
+> - DSC `v2` is deprecated (`use datasciencecluster.opendatahub.io/v3`); the chart still emits v2 and works
+>   with a warning.
+> - A server-side `--dry-run` of the whole chart reports `no matches for kind MLflow/OdhDashboardConfig`
+>   until the DSC creates those CRDs — expected (same two-pass apply as below).
+> - Expect the DSC `Ready` ~4 min after apply. `KserveConfidentialContainerDependencies=False
+>   (no RuntimeClass kata/ccruntime/enclave-cc)` is benign. New `*-ui` pods (gen-ai, maas-ui, automl …)
+>   sit at `0/1 Running` for 3–4 min; a transient `rhods-dashboard` ImagePullBackOff clears by itself.
+> - **Expect `DSC Not Ready` after Phase 4's COO install** unless you apply the RBAC workaround in
+>   [Phase 4](04-monitoring.md#coo-15-admission-policy-blocks-rhoai-writes-rhoai-36-ga--coo-158).
 
 > **Auto-created DSCi conflict:** The RHOAI operator auto-creates a `default-dsci` with
 > `monitoring.namespace: opendatahub`. The chart sets `redhat-ods-monitoring`, and this field
@@ -439,7 +491,7 @@ oc wait --for=jsonpath='{.status.phase}'=Succeeded csv -n grafana-operator \
 - **Connectivity Link install location:** The RHCL operator subscription is in `openshift-operators` (all-namespaces mode), NOT in `kuadrant-system`. The `kuadrant-system` namespace is created by the `Kuadrant` CR (`gitops/instance/maas/connectivity-link`) — it does not exist before that CR is applied.
 - Apply connectivity-link first — Authorino must be running before RHOAI configures authentication.
 - After the RHCL operator is ready, create the Kuadrant CR: `helm template gitops/instance/maas/connectivity-link --name-template maas-connectivity-link | oc apply -f -`. Without this CR, Authorino and Limitador pods are not deployed and MaaS auth/rate-limiting is silently unenforced.
-- **Kuadrant CR `Ready: False` — "istio / envoy gateway not installed"** — the built-in Gateway API controller is sufficient. The Kuadrant operator sometimes fails to detect it on first start. Fix: restart the operator pod (`oc delete pod -n openshift-operators -l app=kuadrant,control-plane=controller-manager`) and wait for `Ready: True`. Do NOT search the marketplace or install any gateway operator.
+- **Kuadrant CR `Ready: False` — "istio / envoy gateway not installed"** (RHCL ≤1.4; on RHCL 1.5 create the GatewayClass before the subscription instead, see Step 1) — the built-in Gateway API controller is sufficient. The Kuadrant operator sometimes fails to detect it on first start. Fix: restart the operator pod (`oc delete pod -n openshift-operators -l app=kuadrant,control-plane=controller-manager`) and wait for `Ready: True`. Do NOT search the marketplace or install any gateway operator.
 - **`modelsAsService` must be `false` during Phase 3.** The `maas-api` pod requires both the MaaS gateway AND the `maas-db-config` database secret to exist before it can start. Enabling it before Phase 6 Step 4 (after gateway and database are ready) leaves the DataScienceCluster `Not Ready (modelsasservice)` with no maas-api pod. The default in `values.yaml` is already `false`; do not override it to `true` here. Enable it in Phase 6 Step 4 by re-applying the chart.
 - `helm template rhoai | oc apply` may fail if CRDs aren't established yet. The wait commands above prevent this, but re-run them if you hit `resource mapping not found`.
 - `helm template rhoai | oc apply` may also fail on `OdhDashboardConfig` and `MLflow` on the first pass — these CRDs are registered only after the Dashboard and MLflow components initialise. Wait for `oc wait --for=condition=Established crd/odhdashboardconfigs.opendatahub.io` and re-run.

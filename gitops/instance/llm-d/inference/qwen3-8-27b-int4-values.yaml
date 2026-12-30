@@ -1,0 +1,33 @@
+# Qwen3.8-27B INT4 (compressed-tensors, 19.5 GB, Apache-2.0, ungated) on ONE 46 GB L40S — validated live
+# on RHOAI 3.6 GA (vLLM 0.24.0+rhaiv.16 resolves Qwen3_5ForConditionalGeneration). ~17 min to Ready (download +
+# load + compile). GPU memory used ≈ 39.7 of 46 GiB at 0.90 utilization / 32k context.
+# FP8 (30.9 GB) leaves too little KV cache; MXFP4/NVFP4 have no hardware support on Ada (L40S).
+deploymentType: intelligent-inference
+serviceName: qwen3-8-27b-int4
+replicas: 1
+useStartupProbe: true
+hardwareProfile:
+  name: gpu-profile
+storage:
+  type: hf
+  uri: hf://RedHatAI/Qwen3.8-27B-INT4
+  pvc:
+    size: 30Gi
+model:
+  name: redhatai/qwen3-8-27b-int4   # last segment == serviceName
+resources:
+  limits: {cpu: "8", memory: 32Gi, gpuCount: "1"}
+  requests: {cpu: "2", memory: 16Gi, gpuCount: "1"}
+vllm:
+  extraArgs:
+    - "--disable-access-log-for-endpoints=/health,/metrics,/ping"
+    - "--max-model-len=32768"
+    - "--gpu-memory-utilization=0.90"
+    # JSON values are mangled by the VLLM_ADDITIONAL_ARGS expansion (unquoted) — use dotted syntax, no quotes:
+    - "--limit-mm-per-prompt.image=0"
+    - "--limit-mm-per-prompt.video=0"
+maas:
+  enabled: false          # set true to publish through maas-default-gateway
+  gateway: {name: maas-default-gateway, namespace: openshift-ingress}
+# nodeSelector:           # pin to the node that has the 18 GB vLLM image cached / enough free disk
+#   kubernetes.io/hostname: <node>

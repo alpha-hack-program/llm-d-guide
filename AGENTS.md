@@ -6,6 +6,14 @@ context for installing **Red Hat OpenShift AI 3.5** with **llm-d** on
 OpenShift Dedicated/GCP — the OLMv0 operator-install approach holds unchanged). Covers both
 **self-managed** (IPI/UPI) and **managed** (OpenShift Dedicated / ROSA) clusters, on **AWS**,
 **GCP**, or **bare metal / other** — see the cloud-specific guides linked from Phases 1 and 2.
+> **Branch `3.6-ga` — RHOAI 3.6 GA:** the phases below were re-validated on **RHOAI 3.6.0 / OCP 4.22 (bare metal, UPI, compact
+> 3-node cluster, 1× L40S per node)**. Every deviation from the 3.5 text is recorded per phase in the phase guides
+> (look for "RHOAI 3.6 GA" notes) and as a running log in
+> [`docs/reference/3.6-ga-findings.md`](docs/reference/3.6-ga-findings.md). Highlights: RHCL **1.5.3+** with the
+> `GatewayClass` created *before* RHCL; COO 1.5 admission-policy RBAC workaround; GPU Operator-owned DCGM
+> ServiceMonitor; node-disk pressure planning (18 GB vLLM image); Authorino TLS *before* the MaaS gateway;
+> `internalListener.enabled` for gateways without a LoadBalancer; API keys need `subscription` + `expiresIn`;
+> no separate MCP Gateway operator on RHCL 1.5.
 The canonical, step-by-step manual is [`README.md`](README.md);
 use this runbook for phased execution, wait conditions, and human gates. Work through one phase
 per session. Always tell the assistant which phase you are on and paste any relevant error output
@@ -121,6 +129,7 @@ Install Connectivity Link (RHCL 1.3.5+), LeaderWorkerSet, **monitoring operators
 - Do NOT install Kueue unless explicitly required. 
 - `modelsAsService` must be `false` during this phase. 
 - Apply connectivity-link first — Authorino must be running before RHOAI.
+- **RHOAI 3.6 / RHCL 1.5.3+:** create `GatewayClass openshift-default` (`controllerName: openshift.io/gateway-controller/v1`) **before** the RHCL subscription (Istio `EnvoyFilter` CRDs only appear once a GatewayClass exists; otherwise the operator crash-loops). With it, Kuadrant is `Ready` immediately — the "Ready: False until Phase 5" note below applies to RHCL ≤1.4 only. Use RHOAI channel `stable-3.6`; set `trainingoperator: Removed`; skip deleting `default-dsci` (already `redhat-ods-monitoring`).
 - The DSC spec in RHOAI 3.5 (v2 API) replaces `llamastackoperator` with `ogx`, adds `trainer`, `mcplifecycleoperator`, and `aigateway` components. MaaS moved from `kserve.modelsAsService` to `aigateway.modelsAsAService` (the old field is deprecated but respected through 3.6).
 **Kuadrant `Ready: False` after creating the CR** — this is **expected** at this phase. The operator requires a `GatewayClass` to report `Ready: True`, but the GatewayClass is created in Phase 5. Verify Authorino and Limitador pods are running in `kuadrant-system` — that confirms the operator is functional. Kuadrant becomes `Ready` in Phase 5 after the gateway is deployed and the operator pod is restarted. Do not search the marketplace or install any gateway operator.
 **Full guide:** [docs/phases/03-operators-rhoai.md](docs/phases/03-operators-rhoai.md)
@@ -132,7 +141,8 @@ Install COO for llm-d metrics dashboards. Enable User Workload Monitoring.
 - PersesDashboard CRs must be in the `openshift-cluster-observability-operator` namespace with label `app.kubernetes.io/part-of: monitoring` — the Monitoring UIPlugin only discovers dashboards matching these criteria.
 - **RHOAI 3.5 change:** Observability dashboards are now installed by default when llm-d is deployed (dashboard ConfigMap objects are auto-created). Custom Perses dashboards remain useful for advanced/custom views.
 - **RHOAI 3.5 change:** The EPP metrics prefix changed from `inference_extension_` to `llm_d_epp_`. Update any custom Prometheus dashboards, alerts, or Grafana panels that reference the old prefix.
-- Use `vllm.extraArgs` in per-model values files, **not** `env` with `VLLM_ADDITIONAL_ARGS` — the chart auto-generates that env var from `vllm.extraArgs`; setting both causes a duplicate-env rejection.
+- Use `vllm.extraArgs` in per-model values files, **not** `env` with `VLLM_ADDITIONAL_ARGS` — the chart auto-generates that env var from `vllm.extraArgs`; setting both causes a duplicate-env rejection. **Never put JSON in an arg** (the env var is expanded unquoted): use `--limit-mm-per-prompt.image=0` style.
+- **RHOAI 3.6 / COO 1.5.x:** COO's `authorize-cr-writes` admission policy denies RHOAI's `kserve-module-controller-manager`, `odh-observability` and `dashboard-operator` → DSC `Not Ready`. Fix = scoped RBAC in `redhat-ods-monitoring` (`gitops/instance/coo-rhoai-rbac/rbac.yaml`) + restart the three controllers. **Always ask the user before applying** (RBAC change). DCGM: ClusterPolicy `dcgmExporter.serviceMonitor.enabled: true`; metric names now `DCGM_FI_DEV_*_RATIO/_CELSIUS/_WATTS/_BYTES`.
 **Full guide:** [docs/phases/04-monitoring.md](docs/phases/04-monitoring.md)
 
 ### Phase 5 — llm-d Quick Start
@@ -145,6 +155,8 @@ Deploy the gateway, a namespace, and an LLMInferenceService, then test the endpo
 - **RHOAI 3.5 change:** The default EPP scheduler adds two new scorers: `kv-cache-utilization-scorer` and `no-hit-lru-scorer` alongside `queue-scorer` and `prefix-cache-scorer`.
 - **RHOAI 3.5 change:** vLLM access-log flag `--disable-uvicorn-access-log` is deprecated; use `--disable-access-log-for-endpoints=/health,/metrics,/ping` instead. The old flag still works on vLLM 0.18.0.
 - Verify intelligent routing and monitoring integration after deployment.
+- **RHOAI 3.6 / small node disks:** check free disk first (≥50 GB per model node; kubelet evicts under ~15%). The vLLM GPU image is 18 GB; prefer `storage.type: hf` + `pvc`, `replicas: 1`, `nodeSelector`. After evictions: `oc delete pods -A --field-selector=status.phase=Failed`; recreate a latched AIHub `Catalog` CR if the DSC shows `Not Ready (aihub)`. Never pull the image onto a control-plane node with <~40 GB free without telling the user.
+- **Bare metal without a LoadBalancer:** use gateway Option B (Route). `status.url` shows the in-cluster name — cosmetic. Auth is per model (`enableAuth:false` → anonymous, by design). CPU models: omit `gpuCount`, use `hardwareProfile default-profile`.
 **Full guide:** [docs/phases/05-llmd-quickstart.md](docs/phases/05-llmd-quickstart.md)
 
 ### Phase 6 — MaaS
@@ -153,7 +165,8 @@ Deploy the MaaS gateway, configure Authorino TLS, bootstrap the subscription sta
 **RHOAI 3.5 change:** The default MaaS infrastructure namespace is now `redhat-ai-gateway-infra` (was `redhat-ods-applications` in 3.4). The `maas-db-config` secret and `maas-api` deployment live in this namespace.
 **RHOAI 3.5 architecture:** The `Tenant` CRD is a deprecated no-op compatibility shim — it has no effect. The real objects are `Config` (cluster singleton) → `AITenant` → `MaasTenantConfig`, which **auto-bootstrap** the moment `modelsAsService=true` reconciles (no manual namespace creation or CR apply needed). Verify with `oc wait aitenant models-as-a-service -n ai-tenants --for=condition=Ready` and `oc get maastenantconfig default-tenant -n models-as-a-service`. For custom settings, patch the `MaasTenantConfig` directly — never create a `Tenant` CR.
 **RHOAI 3.5 change:** MaaS supports body-based model routing (`/v1/chat/completions` with model name in the JSON body). The gateway parses the body and injects an `X-Gateway-Model-Name` header for HTTPRoute matching. If body-based routing returns 404, use path-based routing (`/<namespace>/<model>/v1/chat/completions`) which is the primary and most reliable method.
-**Authorino TLS race condition:** The `odh-model-controller`'s `gateway-auth-bootstrap` controller does a one-shot check when it sees the gateway annotation — if Authorino TLS is not fully active at that moment, it skips EnvoyFilter creation and never retries. Steps 4a–4c must be verified before applying 4d. If the EnvoyFilter is missing after 4d, restart `odh-model-controller`.
+**RHOAI 3.6:** do Authorino TLS (CA path `/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt`) *before* creating the gateway — then there is no race. On clusters without a LoadBalancer add `--set internalListener.enabled=true` to the gateway chart (otherwise the Playground fails with `connection reset by peer`). API keys: `subscription` required, `expiresIn: "24h"` (`expiresInDays` ignored). Gen AI Studio finds a model by `model.name`'s last segment == `serviceName`. Tenant (Phase 7) models never show as MaaS in the Playground.
+**Authorino TLS race condition (only if TLS is configured after the gateway):** The `odh-model-controller`'s `gateway-auth-bootstrap` controller does a one-shot check when it sees the gateway annotation — if Authorino TLS is not fully active at that moment, it skips EnvoyFilter creation and never retries. Steps 4a–4c must be verified before applying 4d. If the EnvoyFilter is missing after 4d, restart `odh-model-controller`.
 **Full guide:** [docs/phases/06-maas.md](docs/phases/06-maas.md)
 
 ### Phase 7 — MaaS Multi-Tenant
@@ -170,7 +183,7 @@ Add one or more additional, fully isolated MaaS tenants (e.g. "team-alpha", "tea
 ### Phase 8 — MCP Gateway
 **Optional, standalone from RHOAI/llm-d/MaaS.** Deploy a shared RHCL (Kuadrant) MCP Gateway — one `Gateway` object, multiple isolated tenants — for projects that need gateway-routed, OIDC-authenticated access to MCP tool servers. Chart: `gitops/instance/mcp-gateway`. Operator: `gitops/operators/mcp-gateway-operator`.
 **Critical:**
-- **Requires a second, separate OLM package beyond `rhcl-operator` (Phase 3).** `mcp-gateway` (MCP Gateway Operator, Tech Preview, channel `preview`, its own `0.7.x` versioning) provides the `MCPGatewayExtension`/`MCPServerRegistration` CRDs this chart's templates use — a cluster with only RHCL installed has neither CRD, and fails with `no matches for kind "MCPGatewayExtension"`, easy to misread as an RHCL version problem.
+- **On RHCL 1.5.x (RHOAI 3.6) skip the separate operator** — `rhcl-operator` already runs the MCP Gateway controller and CRDs (v1 only; chart value `extension.apiVersion`). **On RHCL ≤1.4: requires a second, separate OLM package beyond `rhcl-operator` (Phase 3).** `mcp-gateway` (MCP Gateway Operator, Tech Preview, channel `preview`, its own `0.7.x` versioning) provides the `MCPGatewayExtension`/`MCPServerRegistration` CRDs this chart's templates use — a cluster with only RHCL installed has neither CRD, and fails with `no matches for kind "MCPGatewayExtension"`, easy to misread as an RHCL version problem.
 - **One `Gateway` is shared by every tenant.** The default tenant (`gateway.publicHost`/`oidc.issuer`/`auth.*`, plain scalars) always exists, matching the original single-tenant chart's object names exactly (`mcp-gateway-authn`, `mcp-gateway-ext`, etc.) — deliberate, for stability and parity with upstream's own documented `values.yaml`. Every tenant beyond it is additive via `extraTenants[]`, each requiring `name`/`publicHost`/`extensionNamespace` (Helm `required`) — `oidcIssuer` is optional — and getting its own `Gateway` listener/`Route`/`MCPGatewayExtension` always, plus a second listener (`<tenant>-mcps`) and `AuthPolicy` pair if `oidcIssuer` is set — independently named, trusting only that tenant's own issuer. Adding an `extraTenants` entry and re-applying never edits the default tenant's objects or another extra tenant's.
 - **The MCP Gateway Operator allows only one `MCPGatewayExtension` per NAMESPACE, not per Gateway** — confirmed live via the actual controller error (`conflict: namespace <ns> already has MCPGatewayExtension <name> (only one per namespace allowed)`); the install guide is internally inconsistent about this (one section says "per Gateway object," a later section's own working example contradicts it). `extensionNamespace` therefore has no default — defaulting to `mcp-gateway-system` would guarantee a collision with the default tenant's own extension — and must be unique across every tenant. A matching `ReferenceGrant` is created automatically (`templates/referencegrant.yaml`) for every tenant's `extensionNamespace`, since it differs from `gateway.namespace`.
 - **OIDC enforcement is driven entirely by whether an issuer is set — there is no separate `auth.enabled` boolean**, for the default tenant or for `extraTenants[]`. Empty `oidc.issuer`/`oidcIssuer` means no gateway-level auth for that tenant; setting it enables OIDC. Ask the user explicitly before setting an issuer for the default tenant, since OIDC is opt-in there, never assumed.
@@ -190,6 +203,7 @@ Add one or more additional, fully isolated MaaS tenants (e.g. "team-alpha", "tea
 - [Validation Commands](docs/reference/validation.md) — `oc get` checks for operators, CRDs, gateways, MaaS
 - [MaaS Troubleshooting](docs/reference/maas-troubleshooting.md) — Key facts, gotchas, token rate limiting, dashboard flags
 - [ExternalModel Guide](docs/reference/external-models.md) — Two-resource pattern (ExternalProvider + ExternalModel), `inference.opendatahub.io/v1alpha1` API, credential injection, migration from 3.4
+- [RHOAI 3.6 GA install findings](docs/reference/3.6-ga-findings.md) — per-phase log of what differed from the 3.5 guide on a bare-metal compact cluster
 - [Migration 3.4 → 3.5](docs/reference/migration-3.4-to-3.5.md) — Breaking changes, MaaS namespace move, ExternalModel API migration, vLLM flag deprecation, upgrade checklist
 
 ---

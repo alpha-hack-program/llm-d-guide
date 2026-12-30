@@ -1,13 +1,22 @@
-# RHCL 1.3.5+ required for RHOAI 3.5 MaaS (Wasm shim bug fixed in 1.3.5).
-# Previously pinned to 1.3.4 for RHOAI 3.4 due to a Wasm shim bug.
+# RHCL 1.5.3+ required for RHOAI 3.6 (fixes a privilege issue, advisory 7151380).
+# 1.5.x operator crash-loops at startup unless the Istio CRDs (EnvoyFilter) exist, which
+# OpenShift installs only once a GatewayClass exists -> create GatewayClass BEFORE this.
+# Resource config below avoids the operator running out of memory (per RHOAI 3.6 docs).
 apiVersion: operators.coreos.com/v1alpha1
 kind: Subscription
 metadata:
   name: rhcl-operator
   namespace: openshift-operators
 spec:
-  channel: stable
+  channel: stable-1.5
   installPlanApproval: Automatic
   name: rhcl-operator
   source: redhat-operators
   sourceNamespace: openshift-marketplace
+  config:
+    resources:
+      requests:
+        cpu: 100m
+        memory: 512Mi
+      limits:
+        memory: 2Gi

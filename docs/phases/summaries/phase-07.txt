@@ -46,6 +46,12 @@ Order matters (repeat per tenant):
      gateway, plus a cross-tenant isolation check (other gateway
      must reject the same key)
 
+RHOAI 3.6 GA changes:
+  ⚠ No LB: tenant gateway --set internalListener.enabled=true
+  ⚠ Tenant models never appear as MaaS models in the Playground
+    (limitation confirmed on 3.6); use API/CLI with the tenant key
+  ⚠ API key: subscription required; expiresIn "24h"
+
 Human gate:
   - Each tenant's AITenant shows Ready: True
   - API key creation returns sk-oai-* key (HTTP 201)

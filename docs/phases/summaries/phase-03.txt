@@ -36,6 +36,14 @@ Install method (all operators use OLMv0 on 4.20 and 4.21):
 DO NOT: install Kueue, set modelsAsService=true, install
         Service Mesh 2.x or Serverless
 
+RHOAI 3.6 GA changes:
+  ⚠ RHCL 1.5.3+ (stable-1.5) REQUIRED; create GatewayClass
+    openshift-default BEFORE installing RHCL, else the operator
+    crash-loops (no Istio EnvoyFilter CRD). Kuadrant is Ready
+    right away, so ignore "Ready=False is expected" above.
+  ⚠ RHOAI channel stable-3.6 (3.6.0); trainingoperator: Removed
+  ⚠ No need to delete default-dsci/default-dsc on 3.6
+
 Human gate:
   - ./scripts/check-operators.sh — all required Succeeded
   - Controller pods running in redhat-ods-applications

@@ -1,4 +1,4 @@
-apiVersion: mcp.kuadrant.io/v1alpha1
+apiVersion: {{ .Values.extension.apiVersion | default "mcp.kuadrant.io/v1" }}
 kind: MCPGatewayExtension
 metadata:
   name: {{ .Values.extension.name }}
@@ -31,7 +31,7 @@ spec:
 {{- $tenant := include "mcp-gateway.extraTenant" (dict "tenant" $t "root" $root) | fromYaml }}
 {{- if $tenant.enabled }}
 ---
-apiVersion: mcp.kuadrant.io/v1alpha1
+apiVersion: {{ .Values.extension.apiVersion | default "mcp.kuadrant.io/v1" }}
 kind: MCPGatewayExtension
 metadata:
   name: {{ $root.Values.gateway.name }}-ext-{{ $tenant.name }}

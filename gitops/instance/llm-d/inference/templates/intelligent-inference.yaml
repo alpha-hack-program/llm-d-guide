@@ -152,6 +152,10 @@ spec:
                     - pluginRef: max-score-picker
     {{- end }}
   template:
+    {{- with .Values.nodeSelector }}
+    nodeSelector:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
     {{- if $isGPU }}
     tolerations:
       - key: "nvidia.com/gpu"

@@ -17,6 +17,9 @@ spec:
     enabled: true
   dcgmExporter:
     enabled: true
+    # Operator-owned ServiceMonitor (a standalone one gets deleted by the GPU operator)
+    serviceMonitor:
+      enabled: true
   gfd:
     enabled: true
   nodeStatusExporter:
