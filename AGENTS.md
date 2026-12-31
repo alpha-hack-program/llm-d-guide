@@ -67,7 +67,7 @@ troubleshooting) is in [`docs/reference/`](docs/reference/).
 | `RHOAI_OLM_PROFILE` | RHOAI **operator** install preset: `stable` (default) = `stable-3.x`; `ea` = `alpha` channel (the `beta` channel is legacy — do not use). Verify current CSV via `packagemanifest` before use. Passed to `helm template ./gitops/operators/rhoai --set olmProfile=...` | `stable` | Phase 3 |
 | `HF_TOKEN` | HuggingFace token for gated models | `hf_...` | Phase 5 |
 | `GATEWAY_NAME` | Name for the llm-d gateway | `openshift-ai-inference` | Phase 5, 6 |
-| `PROJECT` | Namespace for llm-d workloads | `llm-d-demo` | Phase 5, 6 |
+| `PROJECT` | Namespace for llm-d workloads | `maas-back` | Phase 5, 6 |
 
 > **Critical — confirm `CLOUD`, `MANAGED_CLUSTER`, and `TLS_ISSUER` before Phase 1:**
 > 1. Ask: "Is your infrastructure running on AWS, GCP, or neither?" → set `CLOUD=aws`, `CLOUD=gcp`, or `CLOUD=none`. This controls CredentialsRequest creation and MachineSet/machinepool provisioning — the wrong value causes silent mis-configuration.

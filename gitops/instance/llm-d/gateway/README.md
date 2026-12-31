@@ -118,7 +118,7 @@ On OpenShift, pods run as an arbitrary non-root UID. The stock `nginx` image exp
 ```bash
 # Run this block in one shell (or export vars first). Empty --image= yields
 # "containers: Required value" if NGINX_IMAGE is unset.
-PROJECT="${PROJECT:-llm-d-demo}"
+PROJECT="${PROJECT:-maas-back}"
 NGINX_IMAGE="${NGINX_IMAGE:-docker.io/nginxinc/nginx-unprivileged:alpine}"
 
 oc create deployment nginx-a --image="${NGINX_IMAGE}" -n "${PROJECT}"

@@ -5,7 +5,7 @@ set -e
 # Installs COO with Perses dashboards for llm-d metrics monitoring
 
 # Configuration
-LLM_NAMESPACE="${LLM_NAMESPACE:-llm-d-demo}"
+LLM_NAMESPACE="${LLM_NAMESPACE:-maas-back}"
 DASHBOARD_NAMESPACE="${DASHBOARD_NAMESPACE:-redhat-ods-monitoring}"
 
 echo "╔════════════════════════════════════════════════════════════════════════╗"

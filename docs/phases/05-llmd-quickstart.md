@@ -176,7 +176,7 @@ oc wait kuadrant kuadrant -n kuadrant-system --for=condition=Ready --timeout=60s
 ### Step 2 — Create Namespace
 
 ```bash
-PROJECT="llm-d-demo"
+PROJECT="maas-back"
 oc new-project ${PROJECT}
 oc label namespace ${PROJECT} modelmesh-enabled=false opendatahub.io/dashboard=true
 ```

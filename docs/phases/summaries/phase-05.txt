@@ -23,7 +23,7 @@ Pre-flight:
 Steps:
   1. Configure Gateway (LoadBalancer or OpenShift Route)
      → Kuadrant becomes Ready after GatewayClass is created
-  2. Create namespace (PROJECT=llm-d-demo)
+  2. Create namespace (PROJECT=maas-back)
   3. Ask user: which model? (OCI or HuggingFace)
      → Deploy LLMInferenceService
      ⚠ Set maas.enabled=false

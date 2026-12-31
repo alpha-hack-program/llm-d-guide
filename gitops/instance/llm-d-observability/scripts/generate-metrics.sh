@@ -5,7 +5,7 @@ set -e
 # Sends requests to llm-d model to populate Perses dashboard with data
 
 # Configuration
-LLM_NAMESPACE="${LLM_NAMESPACE:-llm-d-demo}"
+LLM_NAMESPACE="${LLM_NAMESPACE:-maas-back}"
 MODEL_SERVICE="${MODEL_SERVICE:-qwen3-8b-kserve-workload-svc}"
 MODEL_NAME="${MODEL_NAME:-alibaba/qwen3-8b}"
 NUM_REQUESTS="${NUM_REQUESTS:-20}"

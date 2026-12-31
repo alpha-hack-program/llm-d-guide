@@ -4,7 +4,7 @@ set -e
 # Test script to generate cache hits (repeated prompts)
 # For prefix caching to work, vLLM must be started with --enable-prefix-caching
 
-LLM_NAMESPACE="${1:-llm-d-demo}"
+LLM_NAMESPACE="${1:-maas-back}"
 MODEL_SERVICE="qwen3-8b-kserve-workload-svc"
 NUM_ROUNDS="${2:-3}"  # How many times to repeat the same prompts
 

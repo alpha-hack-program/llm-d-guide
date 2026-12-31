@@ -1,5 +1,5 @@
 #!/bin/bash
-NS="llm-d-demo"
+NS="maas-back"
 ISVC="qwen3-8b"
 MODEL="alibaba/qwen3-8b"   # ← the actual served model name
 

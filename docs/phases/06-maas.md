@@ -57,7 +57,7 @@ helm template gitops/instance/maas/gateway --name-template maas-gateway \
   --set clusterDomain="${CLUSTER_DOMAIN}" \
   --set useOpenShiftRoute=true \
   --set tls.secretName=ingress-certs \
-  --set "gateway.modelNamespaces={llm-d-demo,models-as-a-service,redhat-ods-applications}" | oc apply -f -
+  --set "gateway.modelNamespaces={maas-back,models-as-a-service,redhat-ods-applications}" | oc apply -f -
 oc get gateway maas-default-gateway -n openshift-ingress
 ```
 
@@ -288,7 +288,7 @@ oc patch maastenantconfig default-tenant -n models-as-a-service --type=merge \
 
 Re-apply the inference chart with `maas.enabled=true`. This creates the `MaaSModelRef` automatically:
 ```bash
-PROJECT="llm-d-demo"
+PROJECT="maas-back"
 helm template qwen3-8b gitops/instance/llm-d/inference \
   -n ${PROJECT} \
   -f gitops/instance/llm-d/inference/values.yaml \
@@ -298,7 +298,7 @@ helm template qwen3-8b gitops/instance/llm-d/inference \
 
 # Verify MaaSModelRef was created
 oc get maasmodelref -n ${PROJECT}
-# Expected: qwen3-8b-maas
+# Expected: qwen3-8b   (the MaaSModelRef is named after serviceName, no "-maas" suffix)
 ```
 
 > **Note:** The per-model values file (`-f ...tmp.yaml`) must always be included when re-applying — `oc apply` replaces the full resource, so any values not passed are reset to chart defaults.
@@ -326,7 +326,7 @@ GPU models; scale one to free a GPU with `oc patch llminferenceservice <m> -n ma
 
 Deploy a second model directly with MaaS enabled. A pre-built values file is available at `gitops/instance/llm-d/inference/nemotron-nano-9b-values.yaml` (already has `maas.enabled: true`):
 ```bash
-PROJECT="llm-d-demo"
+PROJECT="maas-back"
 helm template nemotron-nano-9b gitops/instance/llm-d/inference \
   -n ${PROJECT} \
   -f gitops/instance/llm-d/inference/values.yaml \
@@ -339,7 +339,7 @@ oc get llminferenceservice -n ${PROJECT} -w
 
 # Verify MaaSModelRef was created
 oc get maasmodelref -n ${PROJECT}
-# Expected: nemotron-nano-9b-maas
+# Expected: nemotron-nano-9b   (named after serviceName)
 ```
 
 > You can do both — publish the existing model AND deploy a new one. Each model gets its own `MaaSModelRef`.
@@ -364,8 +364,8 @@ spec:
     - kind: Group
       name: system:authenticated    # Each entry requires kind: Group + name
   modelRefs:
-  - name: <MODEL_MAAS_NAME>         # MaaSModelRef name from oc get maasmodelref (e.g. qwen3-8b-maas)
-    namespace: <MODEL_NAMESPACE>     # e.g. llm-d-demo
+  - name: <MODEL_MAAS_NAME>         # MaaSModelRef name from oc get maasmodelref (e.g. qwen3-8b — same as serviceName)
+    namespace: <MODEL_NAMESPACE>     # e.g. maas-back
     tokenRateLimits:                # REQUIRED field, per-model
     - window: 24h                   # Window: s, m, h (NOT d - use 24h instead)
       limit: 1000                   # Token count limit for this window
