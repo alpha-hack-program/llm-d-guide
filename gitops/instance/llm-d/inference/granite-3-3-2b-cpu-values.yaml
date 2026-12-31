@@ -1,0 +1,21 @@
+# Granite 3.3 2B on CPU (no GPU needed) — cheap tenant model for Phase 7 (RHOAI 3.6 GA, validated on AWS m-class workers).
+# Omit gpuCount on purpose (gpuCount: "0" is truthy). Weights come from HF onto a PVC. See docs/phases/07-maas-multi-tenant.md Step 4.
+deploymentType: intelligent-inference
+serviceName: granite-3-3-2b
+replicas: 1
+useStartupProbe: true
+hardwareProfile:
+  name: default-profile
+storage:
+  type: hf
+  uri: hf://ibm-granite/granite-3.3-2b-instruct
+  pvc:
+    size: 20Gi
+model:
+  name: ibm-granite/granite-3-3-2b
+resources:
+  limits: { cpu: "8", memory: 16Gi }
+  requests: { cpu: "4", memory: 12Gi }
+vllm:
+  extraArgs:
+    - "--max-model-len=16384"

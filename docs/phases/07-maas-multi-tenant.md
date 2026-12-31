@@ -203,6 +203,10 @@ EOF
 > ibm-granite/granite-3-3-2b`), otherwise the Playground fails with `LLMInferenceService with name … not found`
 > (details in [Phase 6 gotchas](06-maas.md#known-gotchas)). Pin with `nodeSelector` if a node's disk is tight.
 
+**Ready-made values file:** [`gitops/instance/llm-d/inference/granite-3-3-2b-cpu-values.yaml`](../../gitops/instance/llm-d/inference/granite-3-3-2b-cpu-values.yaml)
+(CPU, 1 replica, 20Gi PVC, `serviceName: granite-3-3-2b`) — use it as `<per-model-values-file>` below. Also validated on
+OCP 4.22 / AWS (RHOAI 3.6 GA): no GPU required, the tenant model reached `Ready` and answered through the tenant gateway.
+
 Reuse the inference chart from Phase 5/6, deployed **into the tenant's own namespace**, with
 `maas.gateway.name` pointed at the tenant's dedicated gateway (this is what drives the generated
 `HTTPRoute`'s `parentRefs` — see [Phase 6](06-maas.md) and `RATIONALE.md` for how this wiring
