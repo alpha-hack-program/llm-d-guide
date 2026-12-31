@@ -142,6 +142,11 @@ Recipe for adding a new flavour set (agents: follow this exactly, don't improvis
    `MaaSAuthPolicy` pairing exists for it (Phase 6/7) — `RuntimeHealthy: True` with
    `GovernanceAttached: False` right after creation is expected, not a failure.
 
+> **RHOAI 3.6 GA — the `messages` flavour in this example does not work as written.** See
+> [RHOAI 3.6 GA findings](#rhoai-36-ga-findings-live-tested-openai-flavour-works-messages-does-not) below:
+> `provider: openai` + `apiFormat: messages` is rejected, and even with a `provider: anthropic` it
+> does not pass Anthropic clients (e.g. Claude Code) through. Use the `openai-chat` flavour only.
+
 Worked example — three flavours of one model (`my-model`) behind one provider:
 
 ```yaml
@@ -241,6 +246,45 @@ spec:
     kind: ExternalModel
     name: my-model-responses
 ```
+
+## RHOAI 3.6 GA findings (live-tested): `openai-chat` flavour works, `messages` does not
+
+Tested on RHOAI 3.6.0 / OCP 4.22 against an OpenAI- and Anthropic-compatible upstream (EnMaaS,
+four reasoning models), default tenant. Working manifest:
+`gitops/instance/llm-d/external-models/enmaas-models.yaml`. The failed Anthropic attempt is kept,
+disabled, in `enmaas-models-anthropic.disabled.yaml` (header lists the exact errors).
+
+**Works**
+- `provider: openai` + `apiFormat: openai-chat`, `path: /v1/chat/completions`: HTTP 200 through the
+  MaaS gateway, both path-based (`/<ns>/<name>/v1/chat/completions`) and body-based
+  (`/v1/chat/completions` with `"model": "<name>"`), with a MaaS API key minted against the
+  subscription. The gateway rewrites `model` to `targetModel` and injects the provider credential.
+- **`MaasTenantConfig default-tenant` needs `spec.apiTranslation.enabled: true` even for
+  `openai-chat`-only setups.** With it `false`, the gateway forwards the alias unchanged and the
+  upstream answers 404 (`model` not found, e.g. `glm-5-3` instead of `rits/zai-org/glm-5-3`);
+  enabling it adds the filters that perform the `targetModel` rewrite.
+  Check: `oc get maastenantconfig default-tenant -n models-as-a-service -o jsonpath='{.spec.apiTranslation}'`.
+- The `MaaSModelRef` name must equal the `ExternalModel` name; Secret needs the
+  `inference.llm-d.ai/ipp-managed=true` label and an `api-key` data key.
+
+**Does not work: `apiFormat: messages`**
+- `provider: openai` + `messages` → `APIFormatUnsupported: ... has no qualified route and credential
+  profile`. It needs a separate `ExternalProvider` with `provider: anthropic` **and**
+  `apiTranslation.enabled: true` (else `APITranslationDisabled`).
+- `messages` means *OpenAI client → Anthropic-format provider*. Even then: HTTP 502
+  `unsupported Anthropic response content block "thinking"` for reasoning models, HTTP 400
+  `unsupported tool field "name"` when Anthropic-style `tools` are sent, and OpenAI-shaped responses
+  on `/v1/messages`.
+- Pointing an Anthropic client (Claude Code) at the *openai-chat* model through `/v1/messages` only
+  rewrites the path; tools, JSON response and SSE are not converted (upstream 400
+  `body.tools.0.function Field required`).
+- Claude Code works **directly** against an Anthropic-compatible upstream
+  (`ANTHROPIC_BASE_URL=<upstream>`, `x-api-key`); it does not work through MaaS on 3.6 GA.
+- Side effect to remember: the first `messages` ExternalModel turns on `x-api-key` auth gateway-wide.
+
+Sources: opendatahub-io/ai-gateway-controller issue #150 and PRs #151, #193 (translation is narrow,
+mock-tested); opendatahub-io/models-as-a-service PR #1887; the Red Hat OpenShift AI 3.5 MaaS docs.
+Revisit on a newer 3.6.z / 3.7 build.
 
 ## Migration from 3.4 ExternalModel
 

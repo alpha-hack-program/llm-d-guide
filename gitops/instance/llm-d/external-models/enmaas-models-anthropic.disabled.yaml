@@ -1,0 +1,88 @@
+# DISABLED — Anthropic `messages` flavours of the EnMaaS models. NOT applied; kept to retry on a newer RHOAI build.
+# Do not `oc apply` this file on RHOAI 3.6 GA: the endpoints report Ready but do not work (see below).
+#
+# What it takes to even get these to `Ready` on 3.6 GA (all confirmed live, OCP 4.22):
+#   1. `provider: openai` + `apiFormat: messages` is rejected (APIFormatUnsupported: "no qualified route and
+#      credential profile"). A separate ExternalProvider with `provider: anthropic` is required (below).
+#   2. MaasTenantConfig default-tenant needs `spec.apiTranslation.enabled: true`
+#      (else APITranslationDisabled: "must be true for an Anthropic Messages provider").
+#   3. The first `messages` ExternalModel turns on x-api-key header auth cluster-wide on the MaaS gateway.
+#
+# Why they do not work (confirmed with curl and with the real `claude` CLI, 2026-12-31):
+#   * Anthropic client -> `<model>-anthropic`  (/v1/messages): HTTP 502 `unsupported Anthropic response content block
+#     "thinking"` (these are reasoning models that return native thinking blocks), or HTTP 400 `unsupported tool field
+#     "name" cannot be preserved` when Anthropic-style `tools` are sent (Claude Code always sends tools).
+#   * OpenAI client  -> `<model>-anthropic`  (/v1/chat/completions): the same 502 on `thinking` blocks.
+#     => `apiFormat: messages` is "OpenAI client -> Anthropic-format provider" translation; it cannot pass through
+#        the upstream's native Anthropic responses for reasoning models.
+#   * Anthropic client -> the OpenAI-flavour models (`glm-5-3`, ...) via /v1/messages: the gateway rewrites the path to
+#     /v1/chat/completions but does not convert tools, the JSON response or the SSE stream (OpenAI-shaped output, and
+#     400 `body.tools.0.function Field required` from the upstream's LiteLLM).
+#   * Direct to the upstream, Claude Code works (ANTHROPIC_BASE_URL=https://api.enmaas.devshift.net, x-api-key auth).
+#   Upstream refs: opendatahub-io/ai-gateway-controller issue #150 / PR #193 (translation is narrow, mock-tested),
+#   models-as-a-service PR #1887.
+#
+# Paths when it works:  POST /maas-back/<name>-anthropic/v1/messages  (x-api-key or Bearer = MaaS API key)
+---
+apiVersion: inference.opendatahub.io/v1alpha1
+kind: ExternalProvider
+metadata:
+  name: enmaas-anthropic
+  namespace: maas-back
+spec:
+  provider: anthropic
+  endpoint: api.enmaas.devshift.net
+  auth:
+    type: apikey
+    secretRef:
+      name: enmaas-credentials
+---
+apiVersion: inference.opendatahub.io/v1alpha1
+kind: ExternalModel
+metadata: {name: glm-5-3-anthropic, namespace: maas-back}
+spec:
+  externalProviderRefs:
+  - {ref: {name: enmaas-anthropic}, targetModel: rits/zai-org/glm-5-3, apiFormat: messages, path: /v1/messages, weight: 100}
+---
+apiVersion: inference.opendatahub.io/v1alpha1
+kind: ExternalModel
+metadata: {name: muse-spark-open-anthropic, namespace: maas-back}
+spec:
+  externalProviderRefs:
+  - {ref: {name: enmaas-anthropic}, targetModel: rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4, apiFormat: messages, path: /v1/messages, weight: 100}
+---
+apiVersion: inference.opendatahub.io/v1alpha1
+kind: ExternalModel
+metadata: {name: inkling-2-small-anthropic, namespace: maas-back}
+spec:
+  externalProviderRefs:
+  - {ref: {name: enmaas-anthropic}, targetModel: rits/thinkingmachines/Inkling-2-Small, apiFormat: messages, path: /v1/messages, weight: 100}
+---
+apiVersion: inference.opendatahub.io/v1alpha1
+kind: ExternalModel
+metadata: {name: ergo-anthropic, namespace: maas-back}
+spec:
+  externalProviderRefs:
+  - {ref: {name: enmaas-anthropic}, targetModel: rits/Amazon-FMR/Ergo, apiFormat: messages, path: /v1/messages, weight: 100}
+---
+apiVersion: maas.opendatahub.io/v1alpha1
+kind: MaaSModelRef
+metadata: {name: glm-5-3-anthropic, namespace: maas-back}
+spec: {modelRef: {kind: ExternalModel, name: glm-5-3-anthropic}}
+---
+apiVersion: maas.opendatahub.io/v1alpha1
+kind: MaaSModelRef
+metadata: {name: muse-spark-open-anthropic, namespace: maas-back}
+spec: {modelRef: {kind: ExternalModel, name: muse-spark-open-anthropic}}
+---
+apiVersion: maas.opendatahub.io/v1alpha1
+kind: MaaSModelRef
+metadata: {name: inkling-2-small-anthropic, namespace: maas-back}
+spec: {modelRef: {kind: ExternalModel, name: inkling-2-small-anthropic}}
+---
+apiVersion: maas.opendatahub.io/v1alpha1
+kind: MaaSModelRef
+metadata: {name: ergo-anthropic, namespace: maas-back}
+spec: {modelRef: {kind: ExternalModel, name: ergo-anthropic}}
+# To expose them, also add these 4 refs to MaaSAuthPolicy enmaas-auth-policy and MaaSSubscription enmaas-subscription
+# (models-as-a-service namespace) in enmaas-models.yaml.

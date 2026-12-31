@@ -1,0 +1,153 @@
+# EnMaaS (api.enmaas.devshift.net) — 4 models exposed through the default MaaS tenant as OpenAI Chat endpoints.
+# RHOAI 3.6 GA. See docs/reference/external-models.md.
+#
+# The Anthropic `messages` flavours do NOT work through MaaS on RHOAI 3.6 GA — see
+# enmaas-models-anthropic.disabled.yaml in this directory for the definitions and the findings.
+# Claude Code / Anthropic clients should talk to the upstream directly (ANTHROPIC_BASE_URL=https://api.enmaas.devshift.net).
+#
+# PREREQUISITES (not in this file — the credential is never committed):
+#   oc create secret generic enmaas-credentials -n maas-back --from-literal=api-key="$(pbpaste)"
+#   oc label  secret enmaas-credentials -n maas-back inference.llm-d.ai/ipp-managed=true
+#     (label REQUIRED and the data field MUST be named `api-key`, else the credential is silently ignored;
+#      a trailing newline in the key breaks auth — keep the command on ONE line)
+#   Namespace maas-back must exist and be in the MaaS gateway's modelNamespaces (Phase 6 Step 1).
+#   ExternalModel is supported on the DEFAULT tenant only — do not use a Phase 7 tenant gateway.
+#   MaasTenantConfig default-tenant needs spec.apiTranslation.enabled: true, even for openai-chat only — otherwise the
+#   gateway does not rewrite `model` to `targetModel` and the upstream answers 404:
+#   oc patch maastenantconfig default-tenant -n models-as-a-service --type merge -p '{"spec":{"apiTranslation":{"enabled":true}}}'
+#
+# Apply:  oc apply -f gitops/instance/llm-d/external-models/enmaas-models.yaml
+# Verify: oc get externalmodel,maasmodelref -n maas-back
+#
+# Call (MaaS API key with subscription `enmaas-subscription`):
+#   POST https://maas.<domain>/maas-back/<ExternalModel name>/v1/chat/completions   (Authorization: Bearer <key>)
+---
+apiVersion: inference.opendatahub.io/v1alpha1
+kind: ExternalProvider
+metadata:
+  name: enmaas
+  namespace: maas-back
+spec:
+  provider: openai
+  endpoint: api.enmaas.devshift.net   # host only: no scheme, no path
+  auth:
+    type: apikey
+    secretRef:
+      name: enmaas-credentials
+---
+apiVersion: inference.opendatahub.io/v1alpha1
+kind: ExternalModel
+metadata:
+  name: glm-5-3
+  namespace: maas-back
+spec:
+  externalProviderRefs:
+  - ref:
+      name: enmaas
+    targetModel: rits/zai-org/glm-5-3
+    apiFormat: openai-chat
+    path: /v1/chat/completions
+    weight: 100
+---
+apiVersion: inference.opendatahub.io/v1alpha1
+kind: ExternalModel
+metadata:
+  name: muse-spark-open
+  namespace: maas-back
+spec:
+  externalProviderRefs:
+  - ref:
+      name: enmaas
+    targetModel: rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4
+    apiFormat: openai-chat
+    path: /v1/chat/completions
+    weight: 100
+---
+apiVersion: inference.opendatahub.io/v1alpha1
+kind: ExternalModel
+metadata:
+  name: inkling-2-small
+  namespace: maas-back
+spec:
+  externalProviderRefs:
+  - ref:
+      name: enmaas
+    targetModel: rits/thinkingmachines/Inkling-2-Small
+    apiFormat: openai-chat
+    path: /v1/chat/completions
+    weight: 100
+---
+apiVersion: inference.opendatahub.io/v1alpha1
+kind: ExternalModel
+metadata:
+  name: ergo
+  namespace: maas-back
+spec:
+  externalProviderRefs:
+  - ref:
+      name: enmaas
+    targetModel: rits/Amazon-FMR/Ergo
+    apiFormat: openai-chat
+    path: /v1/chat/completions
+    weight: 100
+---
+# ───────────── MaaSModelRefs — name MUST equal the ExternalModel name ─────────────
+apiVersion: maas.opendatahub.io/v1alpha1
+kind: MaaSModelRef
+metadata: {name: glm-5-3, namespace: maas-back}
+spec: {modelRef: {kind: ExternalModel, name: glm-5-3}}
+---
+apiVersion: maas.opendatahub.io/v1alpha1
+kind: MaaSModelRef
+metadata: {name: muse-spark-open, namespace: maas-back}
+spec: {modelRef: {kind: ExternalModel, name: muse-spark-open}}
+---
+apiVersion: maas.opendatahub.io/v1alpha1
+kind: MaaSModelRef
+metadata: {name: inkling-2-small, namespace: maas-back}
+spec: {modelRef: {kind: ExternalModel, name: inkling-2-small}}
+---
+apiVersion: maas.opendatahub.io/v1alpha1
+kind: MaaSModelRef
+metadata: {name: ergo, namespace: maas-back}
+spec: {modelRef: {kind: ExternalModel, name: ergo}}
+---
+# ───────────── Access: one subscription + policy covering the 4 refs ─────────────
+apiVersion: maas.opendatahub.io/v1alpha1
+kind: MaaSAuthPolicy
+metadata:
+  name: enmaas-auth-policy
+  namespace: models-as-a-service
+spec:
+  subjects:
+    groups:
+    - name: system:authenticated
+  modelRefs:
+  - {name: glm-5-3, namespace: maas-back}
+  - {name: muse-spark-open, namespace: maas-back}
+  - {name: inkling-2-small, namespace: maas-back}
+  - {name: ergo, namespace: maas-back}
+---
+apiVersion: maas.opendatahub.io/v1alpha1
+kind: MaaSSubscription
+metadata:
+  name: enmaas-subscription
+  namespace: models-as-a-service
+spec:
+  owner:
+    groups:
+    - kind: Group
+      name: system:authenticated
+  modelRefs:
+  - name: glm-5-3
+    namespace: maas-back
+    tokenRateLimits: [{window: 1h, limit: 100000}]
+  - name: muse-spark-open
+    namespace: maas-back
+    tokenRateLimits: [{window: 1h, limit: 100000}]
+  - name: inkling-2-small
+    namespace: maas-back
+    tokenRateLimits: [{window: 1h, limit: 100000}]
+  - name: ergo
+    namespace: maas-back
+    tokenRateLimits: [{window: 1h, limit: 100000}]
